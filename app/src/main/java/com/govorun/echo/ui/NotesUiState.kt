@@ -30,7 +30,7 @@ internal class NotesUiState(initialTag: String? = null) {
                     "tab" to ui.tab.name, "query" to ui.query, "tag" to filter.tag,
                     "status" to filter.status.name, "period" to filter.period.name,
                     "sort" to filter.sort.name, "tagColor" to filter.tagColor,
-                    "untagged" to filter.untagged, "unreadOnly" to filter.unreadOnly,
+                    "untagged" to filter.untagged, "untaggedUnstarred" to filter.untaggedUnstarred, "unreadOnly" to filter.unreadOnly,
                     "audio" to filter.audio.name, "from" to filter.from?.toEpochDay(),
                     "through" to filter.through?.toEpochDay(),
                 )
@@ -46,6 +46,7 @@ internal class NotesUiState(initialTag: String? = null) {
                         sort = SortBy.valueOf(saved.getValue("sort") as String),
                         tagColor = saved["tagColor"] as Int?,
                         untagged = saved.getValue("untagged") as Boolean,
+                        untaggedUnstarred = saved["untaggedUnstarred"] == true,
                         unreadOnly = saved.getValue("unreadOnly") as Boolean,
                         audio = AudioFilter.valueOf(saved.getValue("audio") as String),
                         from = (saved["from"] as Long?)?.let(LocalDate::ofEpochDay),

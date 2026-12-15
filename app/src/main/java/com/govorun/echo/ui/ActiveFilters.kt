@@ -40,6 +40,7 @@ internal fun ActiveFilters(filter: NotesFilter, onChange: (NotesFilter) -> Unit)
         if (filter.period != PeriodFilter.All) add(periodLabel(filter) to { onChange(filter.copy(period = PeriodFilter.All, from = null, through = null)) })
         if (filter.audio != AudioFilter.All) add(stringResource(if (filter.audio == AudioFilter.WithAudio) R.string.filter_audio_with else R.string.filter_audio_without) to { onChange(filter.copy(audio = AudioFilter.All)) })
         if (filter.untagged) add(stringResource(R.string.tags_untagged) to { onChange(filter.copy(untagged = false)) })
+        if (filter.untaggedUnstarred) add(stringResource(R.string.tags_untagged_unstarred) to { onChange(filter.copy(untaggedUnstarred = false)) })
         if (filter.unreadOnly) add(stringResource(R.string.filter_unread) to { onChange(filter.copy(unreadOnly = false)) })
         if (filter.sort != SortBy.Created) add(stringResource(if (filter.sort == SortBy.Longest) R.string.filter_sort_longest else R.string.filter_sort_modified) to { onChange(filter.copy(sort = SortBy.Created)) })
     }

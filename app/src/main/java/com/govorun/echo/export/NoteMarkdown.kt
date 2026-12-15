@@ -30,6 +30,7 @@ internal object NoteMarkdown {
         text: String,
         sounds: List<String>,
         id: String = "",
+        attachments: List<Pair<Long, String>> = emptyList(),
     ): String {
         val startedAt = meta.optLong("startedAtMs")
         val out = StringBuilder("---\n")
@@ -70,6 +71,15 @@ internal object NoteMarkdown {
             out.append('\n')
             if (stamped) out.append("**").append(stamp.format(Instant.ofEpochMilli(piece.atMs))).append(if (piece.later) ", дописано" else "").append("**\n")
             out.append(piece.text).append('\n')
+        }
+        if (attachments.isNotEmpty()) {
+            out.append("\n## Вложения\n")
+            val timed = NoteStore.audioParts(meta).isNotEmpty()
+            attachments.groupBy({ it.first }, { it.second }).forEach { (position, blocks) ->
+                out.append('\n')
+                if (timed) out.append("**").append(formatDuration(position)).append("**\n\n")
+                out.append(blocks.joinToString("\n\n")).append('\n')
+            }
         }
         return out.toString()
     }

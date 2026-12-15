@@ -15,7 +15,7 @@
   import { apply } from './notes.js'
   import { inSection, newest } from './library.js'
   import { plainMarkdown } from './markdown.js'
-  import { layersOf as contentLayers, layerOf as contentLayer, searchText, commonLayers, metadataOf, asText as contentText, asPlainText, isMarkdown } from './note-content.js'
+  import { layersOf as contentLayers, layerOf as contentLayer, searchText, selectionLayers, selectionText, metadataOf, asText as contentText, asPlainText, isMarkdown } from './note-content.js'
 
   // Someone pointed a phone's own camera at the code: the page that opens there only says where to scan it.
   const scannedByCamera = location.pathname.endsWith('/p') && location.hash.startsWith('#2.')
@@ -231,15 +231,17 @@
   const metadata = (n) => metadataOf(n, view, originalName)
   const asText = (n, dates) => contentText(n, view, originalName, dates ? when(n.at) : '')
   const asPlain = (n, dates) => asPlainText(n, view, originalName, dates ? when(n.at) : '')
+  const combinedText = (plain) => picked.map((n) =>
+    selectionText(n, view, originalName, withDates ? when(n.at) : '', plain)).join('\n\n')
   let plainDraft = $derived(edited
-    ? picked.some((n) => isMarkdown(n, view, originalName)) ? plainMarkdown(draft) : draft
-    : picked.map((n) => asPlain(n, withDates)).join('\n\n'))
-  let pickedLayers = $derived(commonLayers(picked, originalName))
+    ? view !== 'transcript-and-text' && picked.some((n) => isMarkdown(n, view, originalName)) ? plainMarkdown(draft) : draft
+    : combinedText(true))
+  let pickedLayers = $derived(selectionLayers(picked, originalName))
   $effect(() => { if (picked.length && !pickedLayers.some((l) => l.key === view)) view = 'original' })
 
   // The glued text follows the choice until it is edited by hand; then it stays as written.
   $effect(() => {
-    const text = picked.map((n) => asText(n, withDates)).join('\n\n')
+    const text = combinedText(false)
     if (!edited) draft = text
   })
   const PAGE = 100
@@ -265,6 +267,7 @@
 
   function selectAll() {
     chosen = new Set(shown.map((note) => note.id))
+    view = selectionLayers(shown, originalName)[0]?.key ?? 'original'
     edited = false
     actionMenu = null
     return enterPane()

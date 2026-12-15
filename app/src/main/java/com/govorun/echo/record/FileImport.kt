@@ -26,7 +26,7 @@ internal object FileImport {
                 runCatching {
                     context.startForegroundService(
                         Intent(context, RecordingService::class.java)
-                            .setAction(RecordingService.ACTION_IMPORT)
+                            .setAction(RecordingIntents.ACTION_IMPORT)
                             .setData(uri)
                             .putExtra(EXTRA_SPEECH_FILTER, speechFilter)
                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),

@@ -22,4 +22,4 @@ internal fun matchesAudio(note: com.govorun.echo.notes.NoteStore.Entry, audio: A
     AudioFilter.WithoutAudio -> note.audio.isEmpty()
 }
 
-internal fun NotesFilter.clearConditions() = copy(status = StatusFilter.All, period = PeriodFilter.All, sort = SortBy.Created, tagColor = null, untagged = false, unreadOnly = false, audio = AudioFilter.All, from = null, through = null)
+internal fun NotesFilter.clearConditions() = copy(status = StatusFilter.All, period = PeriodFilter.All, sort = SortBy.Created, tagColor = null, untagged = false, untaggedUnstarred = false, unreadOnly = false, audio = AudioFilter.All, from = null, through = null)

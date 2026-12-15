@@ -1,5 +1,6 @@
 package com.govorun.echo.record
 
+import android.app.AppOpsManager
 import android.content.Context
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -9,27 +10,35 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import com.govorun.echo.AppSettings
+import com.govorun.echo.Journal
+import com.govorun.echo.R
 
-/** Owns only this recording's input preference and its optional Bluetooth communication request.
- * Never changes global mode, volume or audio focus. Android's actual input is checked before any buffer is saved.
+/** Owns the current input, optional Bluetooth route and temporary media focus.
+ * Never changes mode or volume. Android's actual input is checked before any buffer is saved.
  */
 internal class RecordingMicrophone(
     context: Context,
     preference: String,
-    private val onFallback: () -> Unit,
 ) : AutoCloseable {
+    private val appContext = context.applicationContext
     private val audio = context.getSystemService(AudioManager::class.java)
+    private val appOps = context.getSystemService(AppOpsManager::class.java)
+    private val packageName = context.packageName
     private val handler = Handler(Looper.getMainLooper())
+    private val playback = RecordingPlayback(AppSettings.pauseMusic(context))
     private data class Candidate(val device: MicrophoneDevice, val input: AudioDeviceInfo?, val communication: AudioDeviceInfo? = null)
-    @Volatile private var available = enumerate()
-    private val choice = MicrophoneChoice(preference == AppSettings.MICROPHONE_HEADSET, available.map { it.device })
-    @Volatile private var target = choice.current(available.map { it.device })
+    @Volatile private var available = emptyList<Candidate>()
+    private val choice = MicrophoneChoice(preference == AppSettings.MICROPHONE_HEADSET, emptyList())
+    @Volatile private var target: MicrophoneDevice? = null
     @Volatile private var activeTarget: MicrophoneDevice? = null
     @Volatile private var activeInput: AudioDeviceInfo? = null
     @Volatile private var activeRecord: AudioRecord? = null
     @Volatile private var closed = false
-    private var communicationOwned = false
+    private var routeActive = false
+    private var communicationId: Int? = null
     private var fallbackReported = false
+    // Keep this input stable until manual pause/stop. A music conflict is not a broken headset.
+    private var protectBluetooth = false
     private val devices = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = refresh()
         override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = refresh()
@@ -48,30 +57,36 @@ internal class RecordingMicrophone(
     private fun enumerate(): List<Candidate> {
         val inputs = audio.getDevices(AudioManager.GET_DEVICES_INPUTS).toList()
         val mode = audio.mode
-        val communication = if (mode == AudioManager.MODE_NORMAL) audio.availableCommunicationDevices else emptyList()
-        val result = inputs.filter { it.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO && MicrophoneChoice.usable(it.type, mode) }
+        val communication = if (mode == AudioManager.MODE_NORMAL && !protectBluetooth)
+            audio.availableCommunicationDevices else emptyList()
+        val result = inputs.filter {
+            it.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO && (!protectBluetooth || it.type !in BLUETOOTH) &&
+                MicrophoneChoice.usable(it.type, mode)
+        }
             .map { Candidate(MicrophoneDevice(it.id, it.type), it) }.toMutableList()
-        // SCO inputs may appear only after the link opens. Select a connected HFP sink, then wait for its actual source.
-        communication.filter { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }.forEach { sink ->
+        // Some headsets expose an input only after the communication route opens.
+        communication.filter { sink ->
+            MicrophoneChoice.needsCommunication(sink.type, communicationId == sink.id, inputs.any { matches(it, sink) })
+        }.forEach { sink ->
             result += Candidate(MicrophoneDevice(sink.id, sink.type), inputs.firstOrNull { matches(it, sink) }, sink)
         }
         return result
     }
 
     @Synchronized private fun refresh() {
-        if (closed) return
+        if (closed || !routeActive) return
         available = enumerate()
         val old = target
         target = choice.current(available.map { it.device })
         if (old != target) {
             clearCommunication()
-            if (old?.phone == false && target?.phone == true) reportFallback()
+            if (!protectBluetooth && old?.phone == false && target?.phone == true) reportFallback()
             if (target?.phone == false) fallbackReported = false
         }
     }
 
     @Synchronized private fun fallback(failed: MicrophoneDevice? = target) {
-        if (closed || target != failed) return
+        if (closed || !routeActive || target != failed) return
         val external = target?.phone == false
         clearCommunication()
         available = enumerate()
@@ -82,31 +97,57 @@ internal class RecordingMicrophone(
     private fun reportFallback() {
         if (!fallbackReported) {
             fallbackReported = true
-            onFallback()
+            val message = if (protectBluetooth) R.string.microphone_music_fallback else R.string.journal_microphone_fallback
+            Journal.add(appContext, Journal.RECORDING, appContext.getString(message))
+            if (protectBluetooth) handler.post {
+                android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
     @Synchronized private fun requestCommunication(device: AudioDeviceInfo): Boolean {
-        if (closed || audio.mode != AudioManager.MODE_NORMAL) return false
-        if (communicationOwned && audio.communicationDevice?.id == device.id) return true
+        if (closed || protectBluetooth || target?.id != device.id || audio.mode != AudioManager.MODE_NORMAL) return false
+        if (communicationId == device.id && audio.communicationDevice?.id == device.id) return true
         return runCatching { audio.setCommunicationDevice(device) }.getOrDefault(false).also { accepted ->
-            if (accepted) communicationOwned = true
+            if (accepted) communicationId = device.id
         }
     }
 
     @Synchronized private fun clearCommunication() {
-        if (communicationOwned) {
-            communicationOwned = false
+        if (communicationId != null) {
+            communicationId = null
             runCatching { audio.clearCommunicationDevice() }
         }
     }
 
     /** Called on the capture worker, including after audio-server errors. Never waits on the UI thread. */
     fun open(bufferBytes: Int, cancelled: () -> Boolean): AudioRecord? {
+        synchronized(this) {
+            if (closed || cancelled()) return null
+            // Android can create a silenced recorder and publish its configuration later.
+            // Check explicit denials before interrupting playback. Android still enforces the actual permission.
+            if (!routeActive) {
+                val op = appOps.unsafeCheckOpRawNoThrow(AppOpsManager.OPSTR_RECORD_AUDIO, android.os.Process.myUid(), packageName)
+                if (op == AppOpsManager.MODE_IGNORED || op == AppOpsManager.MODE_ERRORED) return null
+            }
+            playback.start(audio)
+            routeActive = true
+        }
         while (!closed && !cancelled()) {
             refresh()
             val selected = target ?: return null
             val candidate = available.firstOrNull { it.device == selected } ?: continue
+            fun stale() = closed || cancelled() || target != selected
+            fun protectMusic() = synchronized(this) {
+                if (!stale()) {
+                    protectBluetooth = true
+                    refresh()
+                }
+            }
+            if (selected.type in BLUETOOTH && !playback.canOpenBluetooth(audio, ::stale)) {
+                protectMusic()
+                continue
+            }
             var input = candidate.input
             val communication = candidate.communication
             if (communication != null) {
@@ -132,8 +173,12 @@ internal class RecordingMicrophone(
                 fallback(selected)
                 continue
             }
-            val record = Microphone.open(bufferBytes, input)
+            val record = Microphone.open(bufferBytes, input) {
+                if (selected.type in BLUETOOTH && !playback.readyToSelect(audio)) protectMusic()
+                !stale()
+            }
             if (record == null) {
+                if (stale()) continue
                 if (selected.phone) return null
                 fallback(selected)
                 continue
@@ -152,6 +197,9 @@ internal class RecordingMicrophone(
                 activeTarget = selected
                 activeInput = input
                 activeRecord = record
+                if (selected.phone) synchronized(this) {
+                    if (protectBluetooth && !closed && target == selected) reportFallback()
+                }
                 return record
             }
             runCatching { record.stop() }
@@ -167,17 +215,29 @@ internal class RecordingMicrophone(
     fun accepts(record: AudioRecord): Boolean =
         !closed && target == activeTarget && activeInput?.let { routedTo(record, it) } == true
 
+    @Synchronized
+    fun releaseRoute() {
+        routeActive = false
+        protectBluetooth = false
+        fallbackReported = false
+        target = null
+        activeRecord = null
+        activeTarget = null
+        activeInput = null
+        clearCommunication()
+        playback.end()
+    }
+
     override fun close() {
         synchronized(this) {
             if (closed) return
             closed = true
-            clearCommunication()
-            audio.unregisterAudioDeviceCallback(devices)
-            audio.removeOnModeChangedListener(modes)
-            audio.removeOnCommunicationDeviceChangedListener(communication)
+            runCatching { activeRecord?.stop() }
+            releaseRoute()
+            runCatching { audio.unregisterAudioDeviceCallback(devices) }
+            runCatching { audio.removeOnModeChangedListener(modes) }
+            runCatching { audio.removeOnCommunicationDeviceChangedListener(communication) }
         }
-        runCatching { activeRecord?.stop() }
-        activeRecord = null
     }
 
     companion object {

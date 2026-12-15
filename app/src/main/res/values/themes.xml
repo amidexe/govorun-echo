@@ -4,7 +4,7 @@
         <item name="android:windowNoTitle">true</item>
     </style>
     <style name="Theme.Echo.Capture" parent="@android:style/Theme.Translucent.NoTitleBar" />
-    <!-- The translucent recording surface keeps the previous task visible. -->
+    <!-- Transparent entry activities keep the previous screen visible without a preview. -->
     <style name="Theme.Echo.RecordingEntry" parent="Theme.Echo.Capture">
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:backgroundDimEnabled">false</item>

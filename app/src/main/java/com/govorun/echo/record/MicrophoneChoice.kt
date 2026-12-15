@@ -35,6 +35,13 @@ internal class MicrophoneChoice(private val headset: Boolean, available: List<Mi
     }
 
     companion object {
+        /** Keep the route that exposed a BLE input until the end of this recording interval. */
+        fun needsCommunication(type: Int, owned: Boolean, hasInput: Boolean): Boolean = when (type) {
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> true
+            AudioDeviceInfo.TYPE_BLE_HEADSET -> owned || !hasInput
+            else -> false
+        }
+
         fun usable(type: Int, mode: Int): Boolean = priority(type) != null &&
             (mode == AudioManager.MODE_NORMAL || type !in setOf(AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLUETOOTH_SCO))
 

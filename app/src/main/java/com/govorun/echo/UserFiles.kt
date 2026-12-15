@@ -10,6 +10,11 @@ import java.util.UUID
 
 /** Durable user files and private transient restore work have different roots. */
 internal object UserFiles {
+    fun linkOrCopy(source: File, target: File) {
+        val linked = runCatching { Files.createLink(target.toPath(), source.toPath()) }.isSuccess
+        if (!linked) source.copyTo(target)
+    }
+
     fun syncDirectory(directory: File) {
         FileChannel.open(directory.toPath(), READ).use { it.force(true) }
     }

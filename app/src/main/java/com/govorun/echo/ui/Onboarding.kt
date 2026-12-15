@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -103,8 +104,14 @@ internal fun OnboardingScreen(
     state: OnboardingState,
     actions: OnboardingActions,
 ) {
+    val needsGovorun = state.govorun == GovorunState.NotInstalled || state.govorun == GovorunState.TooOld
     val steps = OnboardingStep.entries
     val index = steps.indexOf(state.step)
+    val nextLabel = when {
+        state.step == OnboardingStep.Govorun && needsGovorun -> R.string.onb_continue_without_govorun
+        state.step == steps.last() -> R.string.onb_go
+        else -> R.string.onb_next
+    }
     val scroll = key(state.step) { rememberScrollState() }
     // The screen's own Surface, as a Scaffold gives the others: titles take the text colour of the background, not black.
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -124,8 +131,8 @@ internal fun OnboardingScreen(
             }
             Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (index > 0) TextButton(onClick = actions.onBack, modifier = Modifier.height(52.dp)) { Text(stringResource(R.string.action_back)) }
-                Button(onClick = actions.onNext, enabled = state.canContinue, modifier = Modifier.weight(1f).height(52.dp), colors = productButtonColors()) {
-                    Text(stringResource(if (state.step == steps.last()) R.string.onb_go else R.string.onb_next), style = MaterialTheme.typography.titleMedium)
+                Button(onClick = actions.onNext, enabled = state.canContinue, modifier = Modifier.weight(1f).heightIn(min = 52.dp), colors = productButtonColors()) {
+                    Text(stringResource(nextLabel), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
                 }
             }
         }
@@ -204,7 +211,6 @@ private fun WelcomeStep() {
             }
         }
     }
-    Note(stringResource(R.string.onb_welcome_note))
 }
 
 @Composable
@@ -224,22 +230,41 @@ private fun GovorunStep(
         onPauseOrDispose { job.cancel() }
     }
     var showSources by remember(state.govorun) { mutableStateOf(false) }
-    val needsInstall = state.govorun == GovorunState.NotInstalled || state.govorun == GovorunState.TooOld
+    if (state.govorun == GovorunState.NotInstalled || state.govorun == GovorunState.TooOld) {
+        val title = if (state.govorun == GovorunState.NotInstalled) R.string.onb_govorun_title else R.string.onb_govorun_update_title
+        Hero({ GovorunBadge() }, title, R.string.onb_govorun_body)
+        if (state.install.notice.isNotBlank()) {
+            FeedCard { Text(state.install.notice, Modifier.padding(ProductTokens.Spacing.Section), style = MaterialTheme.typography.bodyMedium) }
+        }
+        FeedCard {
+            SettingsLinkRow(
+                PhosphorIcons.Regular.Storefront,
+                stringResource(R.string.onb_get_rustore),
+                value = if (state.install.rustoreAvailable) null else stringResource(R.string.onb_rustore_soon),
+                enabled = state.install.rustoreAvailable,
+                onClick = { actions.onOpenUrl(state.install.rustoreUrl) },
+            )
+        }
+        TextButton(onClick = { showSources = !showSources }) { Text(stringResource(R.string.onb_other_sources)) }
+        if (showSources) {
+            FeedCard {
+                SettingsLinkRow(PhosphorIcons.Regular.GithubLogo, stringResource(R.string.onb_get_github), onClick = { actions.onOpenUrl(state.install.githubUrl) })
+            }
+        }
+        return
+    }
     val title = when (state.govorun) {
-        GovorunState.NotInstalled -> R.string.onb_govorun_title
-        GovorunState.TooOld -> R.string.onb_govorun_update_title
         GovorunState.Checking -> R.string.onb_govorun_checking
         GovorunState.Error -> R.string.onb_govorun_error
         else -> R.string.onb_govorun_installed
     }
-    Hero({ GovorunBadge() }, title, if (state.govorun == GovorunState.NotInstalled) R.string.onb_govorun_body else null)
+    Hero({ GovorunBadge() }, title, null)
     val ready = state.govorun == GovorunState.Ready
     val status =
         when (state.govorun) {
             GovorunState.Ready -> stringResource(R.string.onb_govorun_ready)
             GovorunState.NeedsAccess -> stringResource(R.string.onb_govorun_access)
             GovorunState.ModelUnavailable -> stringResource(R.string.onb_govorun_model)
-            GovorunState.TooOld -> stringResource(R.string.onb_govorun_old)
             GovorunState.Checking -> stringResource(R.string.onb_govorun_checking)
             GovorunState.Error -> stringResource(R.string.onb_govorun_error)
             else -> stringResource(R.string.onb_govorun_missing)
@@ -273,27 +298,6 @@ private fun GovorunStep(
             }
         }
     }
-    if (needsInstall && state.install.notice.isNotBlank()) {
-        FeedCard { Text(state.install.notice, Modifier.padding(ProductTokens.Spacing.Section), style = MaterialTheme.typography.bodyMedium) }
-    }
-    if (needsInstall) {
-        FeedCard {
-            SettingsLinkRow(
-                PhosphorIcons.Regular.Storefront,
-                stringResource(R.string.onb_get_rustore),
-                value = if (state.install.rustoreAvailable) null else stringResource(R.string.onb_rustore_soon),
-                enabled = state.install.rustoreAvailable,
-                onClick = { actions.onOpenUrl(state.install.rustoreUrl) },
-            )
-        }
-        TextButton(onClick = { showSources = !showSources }) { Text(stringResource(R.string.onb_other_sources)) }
-        if (showSources) {
-            FeedCard {
-                SettingsLinkRow(PhosphorIcons.Regular.GithubLogo, stringResource(R.string.onb_get_github), onClick = { actions.onOpenUrl(state.install.githubUrl) })
-            }
-        }
-        Note(stringResource(R.string.onb_govorun_later))
-    }
 }
 
 @Composable
@@ -325,7 +329,7 @@ private fun PermissionsStep(
 private fun QuickStep(
     actions: OnboardingActions,
 ) {
-    Hero({ IconBadge(PhosphorIcons.Regular.SquaresFour) }, R.string.onb_tile_title, if (com.govorun.echo.BuildConfig.HAS_HOTKEY) R.string.onb_tile_body else R.string.onb_tile_body_tile)
+    Hero({ IconBadge(PhosphorIcons.Regular.SquaresFour) }, R.string.onb_tile_title, R.string.onb_tile_body_tile)
     FeedCard {
         Column {
             SettingsInfoRow(
@@ -338,5 +342,5 @@ private fun QuickStep(
     }
     // An optional lock, offered once here and kept in Settings: the notes are the person's own.
     FeedCard { Column { AppLockSetting() } }
-    Note(stringResource(if (com.govorun.echo.BuildConfig.HAS_HOTKEY) R.string.onb_quick_skip else R.string.onb_quick_skip_tile))
+    Note(stringResource(R.string.onb_quick_skip_tile))
 }

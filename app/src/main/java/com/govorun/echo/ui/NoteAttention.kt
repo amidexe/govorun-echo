@@ -22,9 +22,10 @@ internal fun NoteAttention(note: NoteStore.Entry, failed: Boolean) {
     if (note.state != NoteStore.STATE_DONE) {
         val paused by com.govorun.echo.record.RecordingBus.pausedAt.collectAsState()
         val gate by com.govorun.echo.recognition.RecognitionStatus.pausedReason.collectAsState()
-        val status = if (paused != null && note.state == NoteStore.STATE_RECORDING) R.string.status_paused else statusLabel(note).also { gate }
+        val status = if (paused != null && note.state == NoteStore.STATE_RECORDING) R.string.status_paused else statusLabel(note, gate)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (note.state == NoteStore.STATE_RECOGNIZING && status in setOf(R.string.status_recognizing, R.string.status_preparing)) {
+            if (status == R.string.status_recognizing || status == R.string.status_preparing ||
+                status == R.string.status_slow_heat || status == R.string.status_slow_saver) {
                 CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
             }
             Text(stringResource(status), style = noteSupportingStyle(), color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)

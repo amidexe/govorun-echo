@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.util.Log
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
@@ -24,6 +25,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.UUID
 
 /**
  * Govorun's volume key on the lock screen: a hold opens this over the lock screen to start a note, the release opens it again to
@@ -40,12 +43,23 @@ class VolumeKeyEntry : ComponentActivity() {
     private var result by mutableStateOf<CaptureResult?>(null)
     private var openingNote by mutableStateOf(false)
     private var captureEnded = false
+    private var heldRequest: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prepareCaptureTransition()
         setShowWhenLocked(true)
-        handle(intent)
+        val restored = savedInstanceState?.getString(STATE_REQUEST)
+        if (restored != null && fromGovorun()) {
+            heldRequest = restored
+            hold(restored)
+        } else if (savedInstanceState == null) handle(intent)
+        else finishAndRemoveTask()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString(STATE_REQUEST, heldRequest)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -62,23 +76,41 @@ class VolumeKeyEntry : ComponentActivity() {
             return
         }
         Log.i(TAG, "event=volume_key_$event")
-        val sent =
-            runCatching {
-                when (event) {
-                    START -> startForegroundService(RecordingService.startIntent(this, RecordingService.MODE_NOTE, purpose = CapturePurpose.QUICK))
-                    STOP -> startService(RecordingService.stopIntent(this))
+        when (event) {
+            START -> {
+                if (heldRequest != null) return
+                val current = RecordingBus.state.value
+                if (!com.govorun.echo.record.canStartTileCapture(current, RecordingBus.stopping.value)) {
+                    val message = if (RecordingBus.pausedAt.value != null) R.string.recording_paused else R.string.capture_recording_busy
+                    Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+                    finishAndRemoveTask()
+                    return
                 }
-            }.onFailure { Log.w(TAG, "event=volume_key_failed", it) }.isSuccess
-        when {
-            !sent -> finishAndRemoveTask()
-            event == START -> hold()
-            event == STOP && watch != null -> phase = Phase.Saving
+                val request = UUID.randomUUID().toString()
+                runCatching {
+                    checkNotNull(startForegroundService(RecordingService.startIntent(this, RecordingService.MODE_NOTE,
+                        purpose = CapturePurpose.QUICK, requestId = request)))
+                }.onSuccess {
+                    heldRequest = request
+                    hold(request, current)
+                }.onFailure { Log.w(TAG, "event=volume_key_failed", it); finishAndRemoveTask() }
+            }
+            STOP -> {
+                val request = heldRequest
+                if (request == null && watch != null) return
+                heldRequest = null
+                if (request == null || !stopHold(request)) finishAndRemoveTask() else phase = Phase.Saving
+            }
             else -> finishAndRemoveTask()
         }
     }
 
+    private fun stopHold(request: String): Boolean = runCatching {
+        checkNotNull(startService(RecordingService.stopIntent(this, requestId = request)))
+    }.onFailure { Log.w(TAG, "event=volume_key_failed", it) }.isSuccess
+
     /** While «−» is held: the screen stays on with Echo's card; it goes when the recording ends, however it ends. */
-    private fun hold() {
+    private fun hold(request: String, before: RecordingState? = null) {
         setTurnScreenOn(true)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         phase = Phase.Recording
@@ -90,10 +122,14 @@ class VolumeKeyEntry : ComponentActivity() {
         watch =
             lifecycleScope.launch {
                 // Android may refuse the microphone: then there is nothing to hold the screen for.
-                if (RecordingBus.state.first { it is RecordingState.Recording || it is RecordingState.Failed } is RecordingState.Recording) {
+                val active = withTimeoutOrNull(5_000) {
+                    RecordingBus.state.first { it is RecordingState.Recording ||
+                        (it != before && (it is RecordingState.Failed || it is RecordingState.Discarded)) }
+                }
+                if (active is RecordingState.Recording && active.requestId == request) {
                     AppSettings.countVolumeKeyHold(this@VolumeKeyEntry)
-                    val end = RecordingBus.state.first { it !is RecordingState.Recording && it !is RecordingState.Starting }
-                    if (end is RecordingState.Saved) {
+                    val end = RecordingBus.state.first { it != active }
+                    if (end is RecordingState.Saved && end.noteId == active.noteId) {
                         phase = Phase.Saving
                         val command = waitForCaptureCommand(this@VolumeKeyEntry, end) { result = it }
                         if (command) {
@@ -102,6 +138,10 @@ class VolumeKeyEntry : ComponentActivity() {
                         }
                         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     }
+                }
+                if (heldRequest == request) {
+                    heldRequest = null
+                    if (active == null) stopHold(request)
                 }
                 captureEnded = true
                 // Releasing the volume key saves the note but must not cancel a pending unlock.
@@ -123,7 +163,7 @@ class VolumeKeyEntry : ComponentActivity() {
     @Composable
     private fun HoldCard(phase: Phase) {
         val state by RecordingBus.state.collectAsState()
-        val recording = state as? RecordingState.Recording
+        val recording = (state as? RecordingState.Recording)?.takeIf { it.requestId == heldRequest }
         val elapsed = captureElapsed(recording?.startedAtMs)
         val commandResult = result?.takeIf { phase == Phase.Saved && it.kind.isNotEmpty() }
         val label = when (phase) {
@@ -151,6 +191,7 @@ class VolumeKeyEntry : ComponentActivity() {
         const val EXTRA_EVENT = "com.govorun.api.extra.VOLUME_KEY_EVENT"
         const val START = "start"
         const val STOP = "stop"
+        const val STATE_REQUEST = "held_request"
         const val HOLD_LIMIT_MS = 10 * 60_000L
     }
 }

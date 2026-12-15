@@ -11,26 +11,45 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.govorun.api.v1.IContinuousRecognitionCallback
 import com.govorun.api.v1.IRecognitionService
+import com.govorun.echo.notes.NoteStore
+import com.govorun.echo.notes.estimatedWords
+import com.govorun.echo.notes.paragraphsOf
 import java.util.UUID
 import java.util.concurrent.ConcurrentSkipListMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import com.govorun.echo.notes.estimatedWords
 
 /** Phrases that Govorun's speech detector cut out of the stream, in order. */
 internal class LiveTranscript {
-    private val segments = ConcurrentSkipListMap<Long, String>()
+    private data class Segment(val text: String, val arrivalMs: Long)
+    private val segments = ConcurrentSkipListMap<Long, Segment>()
 
     fun add(
         sequence: Long,
         text: String,
+        arrivalMs: Long = 0L,
     ) {
-        if (text.isNotBlank()) segments[sequence] = text.trim()
+        if (text.isNotBlank()) segments[sequence] = Segment(text.trim(), arrivalMs)
     }
 
-    fun text(): String = segments.values.joinToString(" ")
+    fun text(): String = segments.values.joinToString(" ") { it.text }
+
+    fun arrivals(): List<Pair<Long, String>> = segments.values.map { it.arrivalMs to it.text }
+
+    fun preview(timed: Map<Long, NoteStore.Phrase>): String {
+        var previousEnd = 0L
+        val phrases = segments.map { (sequence, segment) ->
+            val exact = timed[sequence]
+            val phrase = if (exact == null) {
+                estimatePhrase(segment.arrivalMs, segment.text, previousEnd, LIVE_LATENCY_MS, 70L)
+            } else NoteStore.Phrase(exact.startMs, exact.endMs, segment.text)
+            previousEnd = maxOf(previousEnd, phrase.endMs)
+            phrase
+        }
+        return paragraphsOf(phrases).joinToString("\n\n") { paragraph -> paragraph.joinToString(" ") { it.text } }
+    }
 }
 
 /**
@@ -47,10 +66,11 @@ internal class LiveSession(
     private val onFailed: (String) -> Unit = {},
     /** Called when Govorun is ready for the audio. */
     private val onReady: () -> Unit = {},
-    /** A session started again in the middle of a recording only shows text on the way; the final text then comes from the file. */
-    private val interimOnly: Boolean = false,
+    private val startByte: Long,
     /** Govorun's own dictation (the bird) started or ended while this stream was open; Govorun skips the stream meanwhile. */
     private val onDictation: (Boolean) -> Unit = {},
+    private val onFinished: () -> Unit = {},
+    private val formatPreview: Boolean = false,
 ) {
     private val appContext = context.applicationContext
     private val sessionId = UUID.randomUUID().toString()
@@ -61,8 +81,8 @@ internal class LiveSession(
     private val main = Handler(Looper.getMainLooper())
     private val waitForReady = Runnable { fail("not_ready") }
     private val fedBytes = java.util.concurrent.atomic.AtomicLong(0)
-    private val arrivals = java.util.concurrent.CopyOnWriteArrayList<Pair<Long, String>>()
-    private val timed = ConcurrentSkipListMap<Long, com.govorun.echo.notes.NoteStore.Phrase>()
+    private val timed = ConcurrentSkipListMap<Long, NoteStore.Phrase>()
+    private var lastPreview = ""
     @Volatile private var service: IRecognitionService? = null
     private val connection = java.util.concurrent.atomic.AtomicReference<ServiceConnection>()
     @Volatile private var output: ParcelFileDescriptor? = null
@@ -148,30 +168,39 @@ internal class LiveSession(
 
     /** Tells Govorun the audio is over; its last phrase and the end marker follow. */
     fun finish() {
+        if (closing) return
         closing = true
         if (!failed) queue.offer(END)
     }
 
-    /** The full text when the stream ended cleanly, or null when the file must be recognized instead. */
-    fun awaitText(timeoutMs: Long): String? {
-        if (interimOnly) return null
+    fun awaitResult(timeoutMs: Long): ConfirmedStream? {
         val waitedFrom = System.nanoTime()
         if (!ended.await(timeoutMs, TimeUnit.MILLISECONDS)) fail("finish_timeout")
         Log.i(TAG, "event=live_awaited ms=${(System.nanoTime() - waitedFrom) / 1_000_000} stopped=$stopped failed=$failed")
-        val text = if (stopped && !failed) transcript.text() else null
         release()
-        return text
+        return confirmed()
     }
 
-    /** A stream started again in the middle of a recording: its text is only shown, the note's text comes from the file. */
-    val isInterim: Boolean get() = interimOnly
+    fun confirmed(): ConfirmedStream? {
+        val length = fedBytes.get()
+        if (!stopped || failed || length == 0L) return null
+        return ConfirmedStream(startByte, startByte + length, Outcome.Text(transcript.text(), phrases()))
+    }
 
     /** What Govorun has returned so far, so a restarted stream can go on from it. */
-    fun textSoFar(): String = transcript.text()
+    fun textSoFar(): String = if (formatPreview) transcript.preview(timed) else transcript.text()
 
     /** Phrases with approximate times; the audio position when Govorun answered is the only clock. */
-    fun phrases(): List<com.govorun.echo.notes.NoteStore.Phrase> =
-        if (timed.isNotEmpty()) timed.values.toList() else phrasesFrom(arrivals.toList(), latencyMs = 900L)
+    fun phrases(): List<NoteStore.Phrase> =
+        if (timed.isNotEmpty()) timed.values.toList() else phrasesFrom(transcript.arrivals(), latencyMs = LIVE_LATENCY_MS)
+
+    // The two result callbacks run in order on the same one-way Binder callback.
+    private fun publishPreview() {
+        val next = textSoFar()
+        if (next == lastPreview) return
+        lastPreview = next
+        onText(next)
+    }
 
     fun cancel() {
         closing = true
@@ -225,9 +254,8 @@ internal class LiveSession(
             ) {
                 if (sessionId_ != sessionId || failed) return
                 Log.i(TAG, "event=live_phrase seq=$sequence chars=${text.orEmpty().length} fedMs=${fedBytes.get() * 1_000L / BYTES_PER_SECOND}")
-                transcript.add(sequence, text.orEmpty())
-                if (!text.isNullOrBlank()) arrivals += (fedBytes.get() * 1_000L / BYTES_PER_SECOND) to text.trim()
-                onText(transcript.text())
+                transcript.add(sequence, text.orEmpty(), fedBytes.get() * 1_000L / BYTES_PER_SECOND)
+                publishPreview()
             }
 
             override fun onFinalResultTimed(
@@ -240,6 +268,7 @@ internal class LiveSession(
             ) {
                 if (sessionId_ != sessionId || failed || text.isNullOrBlank() || wordStartsMs == null || wordEndsMs == null || wordStartsMs.isEmpty() || wordEndsMs.isEmpty()) return
                 timed[sequence] = timedPhrase(text, wordStartsMs, wordEndsMs, words)
+                if (formatPreview) publishPreview()
             }
 
             override fun onPrimaryDictation(
@@ -257,6 +286,8 @@ internal class LiveSession(
                 if (!inputEnded) return fail("unexpected_stop")
                 stopped = true
                 ended.countDown()
+                release()
+                onFinished()
             }
 
             override fun onError(
@@ -275,6 +306,7 @@ internal class LiveSession(
     private fun fail(reason: String) {
         if (!failure.compareAndSet(false, true)) return
         Log.i(TAG, "event=live_failed reason=$reason")
+        val wasReady = ready.count == 0L
         main.removeCallbacks(waitForReady)
         queue.clear()
         queue.offer(END)
@@ -285,7 +317,8 @@ internal class LiveSession(
         onFailed(reason)
         // A failed remote call must never hold up the microphone or the main thread.
         if (service != null) Thread(::cancelRemote, "live-cancel").start()
-        if (reason != "cancelled" && !closing && !interimOnly) {
+        // A resumed stream can break too. Do not log every unsuccessful reconnect attempt.
+        if (reason != "cancelled" && !closing && (startByte == 0L || wasReady)) {
             com.govorun.echo.Journal.add(
                 appContext,
                 com.govorun.echo.Journal.RECOGNITION,
@@ -335,14 +368,21 @@ internal fun phrasesFrom(
     arrivals: List<Pair<Long, String>>,
     latencyMs: Long = 1_000L,
     msPerChar: Long = 70L,
-): List<com.govorun.echo.notes.NoteStore.Phrase> {
+): List<NoteStore.Phrase> {
     var previousEnd = 0L
     return arrivals.map { (arrivalMs, text) ->
-        val end = maxOf(previousEnd, arrivalMs - latencyMs)
-        val start = maxOf(previousEnd, end - text.length * msPerChar - 400L)
-        previousEnd = end
-        com.govorun.echo.notes.NoteStore.Phrase(start, end, text, estimatedWords(text, start, end))
+        val phrase = estimatePhrase(arrivalMs, text, previousEnd, latencyMs, msPerChar)
+        previousEnd = phrase.endMs
+        phrase.copy(words = estimatedWords(text, phrase.startMs, phrase.endMs))
     }
+}
+
+private const val LIVE_LATENCY_MS = 900L
+
+private fun estimatePhrase(arrivalMs: Long, text: String, previousEnd: Long, latencyMs: Long, msPerChar: Long): NoteStore.Phrase {
+    val end = maxOf(previousEnd, arrivalMs - latencyMs)
+    val start = maxOf(previousEnd, end - text.length * msPerChar - 400L)
+    return NoteStore.Phrase(start, end, text)
 }
 
 /** A phrase of the live stream with the times Govorun gave for its words ([alignedWords]). */

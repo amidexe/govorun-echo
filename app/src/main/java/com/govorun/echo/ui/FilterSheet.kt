@@ -55,7 +55,7 @@ internal fun FilterSheet(filter: NotesFilter, onChange: (NotesFilter) -> Unit, o
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         FilterPill(stringResource(R.string.filter_any_color), draft.tagColor == null) { draft = draft.copy(tagColor = null) }
                         TAG_COLORS.forEachIndexed { index, color ->
-                            FilterPill(colorNames[index], draft.tagColor == index, dot = color) { draft = draft.copy(tagColor = index, untagged = false, tag = null) }
+                            FilterPill(colorNames[index], draft.tagColor == index, dot = color) { draft = draft.withoutTags().copy(tagColor = index) }
                         }
                     }
                 }
@@ -66,7 +66,7 @@ internal fun FilterSheet(filter: NotesFilter, onChange: (NotesFilter) -> Unit, o
                         }
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        FilterPill(stringResource(R.string.tags_untagged), draft.untagged, multiple = true) { draft = draft.copy(untagged = !draft.untagged, tag = null, tagColor = null) }
+                        FilterPill(stringResource(R.string.tags_untagged), draft.untagged, multiple = true) { draft = draft.withoutTags().copy(untagged = !draft.untagged) }
                         FilterPill(stringResource(R.string.filter_unread), draft.unreadOnly, multiple = true) { draft = draft.copy(unreadOnly = !draft.unreadOnly) }
                     }
                 }

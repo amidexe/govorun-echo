@@ -8,6 +8,10 @@
     <string name="microphone_title">Микрофон</string>
     <string name="microphone_phone">Телефон</string>
     <string name="microphone_headset">Гарнитура, если подключена</string>
+    <string name="microphone_headset_hint">Если в Bluetooth-наушниках продолжит играть музыка, Эхо запишет звук через микрофон телефона.</string>
+    <string name="microphone_music_fallback">Чтобы не переключать звук в наушниках, Эхо использует микрофон телефона.</string>
+    <string name="pause_music">Приостанавливать музыку при записи</string>
+    <string name="pause_music_summary">Пауза и продолжение музыки зависят от плеера.</string>
     <string name="microphone_summary">Для следующей записи.</string>
     <string name="journal_microphone_fallback">Микрофон гарнитуры недоступен. Используется микрофон телефона.</string>
     <string name="raise_to_listen_title">Поднести и слушать</string>
@@ -17,7 +21,7 @@
     <string name="hotkey_service_label">Говорун Эхо: запись по кнопке</string>
     <string name="hotkey_service_description">Нужен, чтобы удержание кнопки громкости вниз на заблокированном экране записывало голосовую заметку. Содержимое экрана не читается.</string>
     <string name="recording_channel">Запись</string>
-    <string name="recording_title">Идёт запись</string>
+    <string name="recording_title">Эхо записывает</string>
     <string name="recording_stop">Стоп</string>
     <string name="recording_entry_open">Открыть Эхо</string>
     <string name="recording_entry_failed">Не удалось начать запись</string>
@@ -27,7 +31,9 @@
     <string name="recording_pause">Пауза</string>
     <string name="recording_cancel">Отмена</string>
     <string name="recording_paused">Запись на паузе</string>
+    <string name="error_recording_interrupted">Запись прервалась</string>
     <string name="recording_paused_text">Записано %1$s</string>
+    <string name="recording_resume_failed">Не удалось включить микрофон. Попробуйте продолжить запись ещё раз</string>
     <string name="recording_silence_warning">Давно тихо: через минуту запись остановится</string>
     <string name="recognizing_title">Распознаю запись</string>
 
@@ -91,6 +97,7 @@
     <string name="tags_pinned">Закреплённые</string>
     <string name="tags_others">Остальные</string>
     <string name="tags_untagged">Без тегов</string>
+    <string name="tags_untagged_unstarred">Без тегов и избранного</string>
     <string name="tags_full_name">Полное название</string>
     <string name="tags_short_name">Короткое название</string>
     <string name="tags_short_name_hint">Необязательно: слово, сокращение или эмодзи для списка и карточек. Поиск учитывает оба названия.</string>
@@ -126,6 +133,10 @@
     <string name="status_paused">пауза</string>
     <string name="status_waiting">ждёт распознавания</string>
     <string name="status_recognizing">распознаётся…</string>
+    <string name="status_slow_saver">медленнее из-за энергосбережения</string>
+    <string name="status_slow_heat">медленнее из-за нагрева</string>
+    <string name="status_held_hot">пауза, пока телефон не остынет</string>
+    <string name="status_held_charge">пауза из-за низкого заряда</string>
     <string name="status_done">готово</string>
     <string name="status_merged">склеено</string>
     <string name="status_imported">из файла</string>
@@ -146,8 +157,8 @@
 
     <string name="setup_mic_title">Нужен микрофон</string>
     <string name="setup_mic_text">Без разрешения запись невозможна.</string>
-    <string name="setup_govorun_missing_title">Нужен Говорун</string>
-    <string name="setup_govorun_missing_text">Для распознавания нужен Говорун 2.1.1 или новее на телефоне. Установите его и вернитесь в Эхо. Проходить настройку Говоруна сейчас не нужно — её можно завершить позже.</string>
+    <string name="setup_govorun_missing_title">Расшифровка с Говоруном</string>
+    <string name="setup_govorun_missing_text">Эхо уже записывает и воспроизводит звук. Установите Говорун, чтобы расшифровать записи прямо на телефоне.</string>
     <string name="setup_govorun_access_title">Разрешите доступ в Говоруне</string>
     <string name="setup_govorun_access_text">Говорун спросит один раз и запомнит выбор.</string>
     <string name="setup_govorun_model_title">Модель Говоруна не готова</string>
@@ -159,9 +170,9 @@
     <string name="action_split">Разделить</string>
     <string name="action_split_hint">Вернуть заметки, из которых склеено</string>
     <string name="dialog_split_title">Разделить заметку?</string>
-    <string name="dialog_split_text">Заметка снова станет теми, из которых её склеили: у каждой свои текст, звук и теги.</string>
+    <string name="dialog_split_text">Вернутся исходные заметки со своим текстом, звуком, вложениями и тегами.</string>
     <string name="dialog_merge_title">Склеить заметки?</string>
-    <string name="dialog_merge_text">Тексты и звук станут одной заметкой по времени, от старых к новым; исходные заметки исчезнут. Разделить можно обратно.</string>
+    <string name="dialog_merge_text">Текст, звук и вложения соберутся в одну заметку, от старых записей к новым. Исходные заметки можно вернуть через «Разделить».</string>
     <string name="toast_copied">Скопировано</string>
 
     <string name="search_hint">Поиск: слово, число, дата, месяц</string>
@@ -219,7 +230,7 @@
     <string name="govorun_key_offer">Разрешить в Говоруне</string>
     <string name="govorun_key_on">Разрешено в Говоруне</string>
     <string name="govorun_key_enable_service">Требуются спецвозможности Говоруна</string>
-    <string name="govorun_key_service_help">В настройках Android выберите «Говорун — голосовой ввод» и включите службу. Затем вернитесь в Эхо, чтобы разрешить запись кнопкой громкости.</string>
+    <string name="govorun_key_service_help">В Эхо спецвозможности нужны только для запуска кнопкой громкости. Чтобы включить запуск, выберите «Говорун — голосовой ввод» в настройках Android, включите службу и вернитесь в Эхо.</string>
     <string name="govorun_key_open_accessibility">Открыть спецвозможности</string>
     <string name="govorun_key_update">Нужен Говорун 2.1.1 или новее</string>
     <string name="smart_state_ready">Готово</string>
@@ -300,20 +311,18 @@
     <string name="onb_rustore_soon">Скоро</string>
     <string name="onb_other_sources">Другие источники</string>
     <string name="onb_next">Далее</string>
-    <string name="onb_welcome_title">Добро пожаловать</string>
-    <string name="onb_welcome_body">Говорун Эхо записывает голос, превращает его в текст и хранит запись рядом, чтобы её можно было прослушать.</string>
-    <string name="onb_welcome_note">Для распознавания нужен Говорун 2.1.1 или новее. Сейчас проверим, установлен ли он.</string>
-    <string name="onb_govorun_title">Нужен Говорун</string>
-    <string name="onb_govorun_body">Для распознавания нужен Говорун 2.1.1 или новее на телефоне. Установите его и вернитесь в Эхо. Проходить настройку Говоруна сейчас не нужно — её можно завершить позже.</string>
+    <string name="onb_continue_without_govorun">Продолжить без Говоруна</string>
+    <string name="onb_welcome_title">Говорун Эхо</string>
+    <string name="onb_welcome_body">Записывайте голосовые заметки и возвращайтесь к ним, когда нужно.</string>
+    <string name="onb_govorun_title">Расшифровка с Говоруном</string>
+    <string name="onb_govorun_body">Говорун — отдельное приложение для расшифровки на телефоне. Его можно подключить позже: Эхо сохранит записи.</string>
     <string name="onb_govorun_ready">Говорун готов к работе</string>
     <string name="onb_govorun_missing">Говорун не найден</string>
-    <string name="onb_govorun_old">Установленная версия не поддерживает Эхо. Обновите Говорун до 2.1.1 или новее.</string>
     <string name="onb_govorun_access">Разрешите Эхо распознавать записи.</string>
     <string name="onb_govorun_model">Говорун найден, но модель ещё не загружена. Откройте Говорун и дождитесь загрузки.</string>
     <string name="onb_get_rustore">RuStore</string>
     <string name="onb_get_github">GitHub</string>
     <string name="onb_get_site">Сайт</string>
-    <string name="onb_govorun_later">Можно продолжить и установить позже: заметки сохранятся и распознаются потом.</string>
     <string name="onb_perm_title">Микрофон и уведомления</string>
     <string name="onb_perm_body">Микрофон нужен для записи. Уведомление показывает таймер записи и кнопку «Стоп».</string>
     <string name="onb_perm_ok">Разрешено</string>
@@ -342,6 +351,11 @@
     <string name="onb_selftest_fail">Не получилось. Откройте Говорун и проверьте, что в нём диктовка работает.</string>
     <string name="tile_label">Эхо</string>
     <string name="tile_idle">Записать</string>
+    <string name="recording_button_tile_label">Кнопка записи</string>
+    <string name="recording_button_tile_show">Показать кнопку</string>
+    <string name="capture_hide_bubble">Скрыть</string>
+    <string name="capture_finish_bubble">Завершить</string>
+    <string name="recording_button_tile_unavailable">Не удалось показать кнопку записи</string>
     <string name="settings_tile_title">Добавить плитку «Эхо»</string>
     <string name="settings_tile_text">Запись из шторки. Убрать плитку можно в режиме редактирования шторки.</string>
     <string name="widget_appearance_title">Виджет записи</string>
@@ -391,13 +405,13 @@
     <string name="tab_all">Все</string>
     <string name="onb_go">Поехали</string>
     <string name="onb_tile_title">Запись без разблокировки</string>
-    <string name="onb_tile_body">Начать запись можно, не открывая приложение: плиткой в шторке или кнопкой громкости. Оба способа необязательны, без них записывать можно из самого приложения.</string>
     <string name="action_more">Ещё</string>
     <string name="note_actions_title">Действия с заметкой</string>
     <string name="action_append">Дописать</string>
     <string name="action_append_hint">Продолжить запись в эту заметку</string>
     <string name="append_wait">Текст этой заметки ещё готовится. Дописать можно, когда он появится</string>
-    <string name="action_merge_hint">Тексты и звук в одну заметку, по времени</string>
+    <string name="append_unavailable">Эту заметку сейчас нельзя дописать</string>
+    <string name="action_merge_hint">Текст, звук и вложения в одну заметку</string>
     <string name="action_copy_hint">В буфер обмена</string>
     <string name="action_share_hint">Выбрать приложение</string>
     <string name="action_retry_hint">Распознать запись ещё раз</string>
@@ -555,6 +569,7 @@
     <string name="about_legal_body">Хранение, передача и удаление данных</string>
     <string name="settings_record_help">О записи</string>
     <string name="settings_group_signals">Звук и уведомления</string>
+    <string name="settings_group_quick_launch">Быстрый запуск</string>
     <string name="settings_theme_title">Тема приложения</string>
     <string name="storage_guide_title">Как хранятся заметки</string>
     <string name="storage_guide_source">Заметки на телефоне</string>
@@ -595,7 +610,6 @@
     <string name="onb_volume_why">Android разрешает читать кнопки на заблокированном экране только службе спецвозможностей. Приложение видит лишь нажатия кнопок громкости: ни экран, ни тексты, ни другие приложения оно не читает. Служба держит приложение в памяти (около 35 МБ). Без неё работают плитка и запись из приложения.</string>
     <string name="onb_tile_body_tile">Начать запись можно, не открывая приложение: плиткой в шторке. Это необязательно, записывать можно и из самого приложения.</string>
     <string name="onb_quick_skip_tile">Можно пропустить: добавить плитку можно позже в настройках.</string>
-    <string name="onb_quick_skip">Можно пропустить: включить кнопку или добавить плитку можно позже в настройках.</string>
     <string name="action_add">Добавить</string>
     <string name="settings_hotkey_why_title">Зачем нужны спецвозможности</string>
     <string name="action_retry_command">Повторить команду</string>
@@ -730,7 +744,7 @@
     <string name="journal_dictation_pause">Запись стояла на паузе: %1$d с</string>
     <string name="journal_live_yielded">Микрофон у другого приложения: распознавание отпущено, пока он не вернётся</string>
     <string name="journal_live_back">Текст на лету снова идёт</string>
-    <string name="journal_live_failed">Текст на лету прервался (%1$s): запись распознается из файла после остановки</string>
+    <string name="journal_live_failed">Текст на лету прервался (%1$s). Недостающий звук будет распознан после остановки.</string>
     <string name="journal_rec_started">Запись началась (%1$s)</string>
     <string name="journal_mode_note">короткая</string>
     <string name="journal_mode_long">длинная</string>
@@ -740,9 +754,10 @@
     <string name="journal_span_min">%1$d мин %2$d с</string>
     <string name="journal_span_sec">%1$d с</string>
     <string name="journal_file_start">Распознаю запись из файла (%1$s звука)</string>
+    <string name="journal_file_gap">Распознаю пропущенные фрагменты из файла (%1$s звука)</string>
     <string name="journal_file_done">Распознано из файла за %1$s, знаков: %2$d</string>
     <string name="journal_live_done">Текст получен по ходу записи, знаков: %1$d</string>
-    <string name="journal_resume">Приложение перезапустилось, доделываю записей: %1$d</string>
+    <string name="journal_resume">Возобновляю обработку незавершённых записей: %1$d</string>
     <string name="journal_copy">Скопировать</string>
     <string name="journal_copied">Журнал скопирован</string>
     <string name="journal_gate_hot">Распознавание ждёт: телефон слишком горячий</string>
@@ -1065,7 +1080,10 @@
     <string name="commands_timer_incomplete">Уточните длительность таймера</string>
     <string name="commands_alarm_incomplete">Уточните время будильника</string>
     <string name="capture_minimize">Свернуть</string>
+    <string name="capture_minimize_to_button">Свернуть в плавающую кнопку</string>
+    <string name="capture_recording_busy">Уже идёт запись</string>
     <string name="capture_open_note">Открыть заметку</string>
+    <string name="capture_open_note_failed">Не удалось открыть заметку. Откройте Эхо</string>
     <string name="capture_done">Готово</string>
     <string name="capture_event_created">Событие добавлено.</string>
     <string name="capture_starting">Включаю запись</string>
@@ -1118,4 +1136,15 @@
     <string name="folder_once_markdown">Выгрузить в Markdown</string>
     <string name="folder_once_markdown_short">Разово сохранить выбранные заметки для Obsidian</string>
     <string name="folder_once_markdown_summary">Используйте, если вам нужны файлы Markdown вне Эхо. Выбранные заметки сохранятся в одном ZIP без шифрования.</string>
+    <string name="capture_pause_failed">Не удалось переключить паузу</string>
+    <string name="capture_share_setting">Добавлять текст и ссылки к записи</string>
+    <string name="capture_share_setting_text">Отправляйте текст и ссылки через «Поделиться» во время записи или на паузе.</string>
+    <string name="capture_shared_images_title">Изображения</string>
+    <string name="capture_shared_images_failed">Не удалось добавить изображения. Проверьте файлы и размер вложений.</string>
+    <string name="capture_shared_images_partial">Добавлено %1$d из %2$d изображений. Часть файлов не открылась или превысила лимит.</string>
+    <string name="capture_shared_images_separate">Запись завершилась. Изображения сохранены в отдельной заметке.</string>
+    <string name="capture_attachment_image">Изображение</string>
+    <string name="capture_save_image_file">Сохранить в файлы</string>
+    <string name="capture_image_file_name">Изображение Эхо.%1$s</string>
+    <string name="capture_add_images">Прикрепить изображения</string>
 </resources>

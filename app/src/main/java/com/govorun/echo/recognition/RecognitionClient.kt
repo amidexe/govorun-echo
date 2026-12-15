@@ -139,7 +139,9 @@ class RecognitionClient(
             if (feed?.fileSpeechFilter == true && !supportsFileSpeechFilter(capabilities)) return@withService Outcome.Failed(FAILED_FILE_FILTER_UNSUPPORTED)
             val continuous = service.supportsContinuousRecognition()
             if (feed?.fileSpeechFilter == true && !continuous) return@withService Outcome.Failed(FAILED_FILE_FILTER_UNSUPPORTED)
-            val asStream = sendsAsStream(file.length(), continuous, feed?.fileSpeechFilter == true)
+            // Even short gaps need a pipe: a descriptor for the whole note would repeat the confirmed words.
+            if (feed?.byteRange != null && !continuous) return@withService Outcome.Unreachable
+            val asStream = feed?.byteRange != null || sendsAsStream(file.length(), continuous, feed?.fileSpeechFilter == true)
             android.util.Log.i("RecognitionClient", "event=file_path path=${if (asStream) "stream" else "file"} seconds=${file.length() / NoteStore.BYTES_PER_SECOND} capabilities=$capabilities")
             if (asStream) return@withService recognizeAsStream(service, lost, file, capabilities, feed)
             val sessionId = UUID.randomUUID().toString()
@@ -214,6 +216,7 @@ class RecognitionClient(
         // When something happened last (a second of sound taken, a phrase back): a stall, not the file's length, ends the wait.
         val activeAt = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
         val stopped = java.util.concurrent.atomic.AtomicBoolean(false)
+        val delivered = java.util.concurrent.atomic.AtomicBoolean(feed == null)
         // True while the feed holds the sound back (a hot phone cooling): no stall is counted then.
         val holding = java.util.concurrent.atomic.AtomicBoolean(false)
         val result = CompletableDeferred<Outcome>()
@@ -260,7 +263,12 @@ class RecognitionClient(
                 ) = Unit
 
                 override fun onStopped(sessionId_: String?) {
-                    if (sessionId_ == sessionId) result.complete(Outcome.Text(transcript.text(), timed.values.toList()))
+                    if (sessionId_ != sessionId) return
+                    result.complete(when {
+                        stopped.get() -> Outcome.Failed(FAILED_STOPPED)
+                        !delivered.get() -> Outcome.Unreachable
+                        else -> Outcome.Text(transcript.text(), timed.values.toList())
+                    })
                 }
 
                 override fun onError(
@@ -284,7 +292,7 @@ class RecognitionClient(
         val writer =
             pipe?.let { (_, sink) ->
                 kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch(start = kotlinx.coroutines.CoroutineStart.DEFAULT) {
-                    pump(file, sink, feed!!, activeAt, stopped, holding)
+                    pump(file, ParcelFileDescriptor.AutoCloseOutputStream(sink), feed!!, activeAt, stopped, holding, delivered)
                 }
             }
         return try {

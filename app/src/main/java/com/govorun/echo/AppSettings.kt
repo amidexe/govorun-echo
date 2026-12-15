@@ -27,9 +27,11 @@ object AppSettings {
     private const val KEY_PLAY_SCREEN = "play_screen"
     private const val KEY_RAISE_TO_LISTEN = "raise_to_listen"
     private const val KEY_MICROPHONE = "microphone_input"
+    private const val KEY_PAUSE_MUSIC = "pause_music_while_recording"
     private const val KEY_SILENCE_STOP = "silence_stop_minutes"
     private const val KEY_VOLUME_KEY_HOLDS = "volume_key_holds"
     private const val KEY_RECORDING_TAPS = "recording_taps"
+    private const val KEY_ATTACH_SHARED_TEXT = "attach_shared_text"
     private const val KEY_SAVED_NOTICE = "saved_notice"
     private const val KEY_PINS_OPEN = "pins_open"
     private const val KEY_APP_LOCK = "app_lock"
@@ -83,12 +85,19 @@ object AppSettings {
     const val MICROPHONE_PHONE = "phone"
     const val MICROPHONE_HEADSET = "headset"
 
+    internal fun microphoneChoice(value: String?): String =
+        if (value == MICROPHONE_PHONE) MICROPHONE_PHONE else MICROPHONE_HEADSET
+
     /** Read once at recording start; changing this never moves a running recording. */
     fun microphone(context: Context): String =
-        prefs(context).getString(KEY_MICROPHONE, MICROPHONE_PHONE).takeIf { it == MICROPHONE_HEADSET } ?: MICROPHONE_PHONE
+        microphoneChoice(prefs(context).getString(KEY_MICROPHONE, null))
 
     fun setMicrophone(context: Context, value: String) =
-        prefs(context).edit().putString(KEY_MICROPHONE, if (value == MICROPHONE_HEADSET) value else MICROPHONE_PHONE).apply()
+        prefs(context).edit().putString(KEY_MICROPHONE, microphoneChoice(value)).apply()
+
+    fun pauseMusic(context: Context): Boolean = prefs(context).getBoolean(KEY_PAUSE_MUSIC, true)
+
+    fun setPauseMusic(context: Context, enabled: Boolean) = prefs(context).edit().putBoolean(KEY_PAUSE_MUSIC, enabled).apply()
 
     const val THEME_SYSTEM = 0
     const val THEME_LIGHT = 1
@@ -263,6 +272,11 @@ object AppSettings {
     fun recordingTaps(context: Context): Boolean = prefs(context).getBoolean(KEY_RECORDING_TAPS, true)
 
     fun setRecordingTaps(context: Context, value: Boolean) = prefs(context).edit().putBoolean(KEY_RECORDING_TAPS, value).apply()
+
+    fun attachSharedText(context: Context): Boolean = prefs(context).getBoolean(KEY_ATTACH_SHARED_TEXT, false)
+
+    fun setAttachSharedText(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean(KEY_ATTACH_SHARED_TEXT, value).apply()
 
     /** «Вход по отпечатку или коду» ([com.govorun.echo.ui.AppLock]); off unless the person turns it on. */
     fun appLock(context: Context): Boolean = prefs(context).getBoolean(KEY_APP_LOCK, false)

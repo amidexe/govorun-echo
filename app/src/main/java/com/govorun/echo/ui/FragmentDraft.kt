@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.text.TextRange
 import com.govorun.echo.notes.NoteCut
 import com.govorun.echo.notes.NoteStore
+import com.govorun.echo.notes.paragraphsOf
 import com.govorun.echo.notes.wordRanges
 import kotlin.math.roundToLong
 import com.govorun.echo.notes.CutModel

@@ -11,6 +11,7 @@ import android.service.quicksettings.TileService
 import android.util.Log
 import com.govorun.echo.R
 import com.govorun.echo.AppEntry
+import com.govorun.echo.CapturePurpose
 import com.govorun.echo.formatDuration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,24 +22,23 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
-/**
- * Quick Settings tile: tap to start a long recording, tap again to stop. The tile is reachable
- * from the lock screen by pulling the shade down, like the flashlight.
- */
+/** Starts and saves recordings from the main Quick Settings tile. */
 class RecordTileService : TileService() {
     private var scope: CoroutineScope? = null
 
     override fun onStartListening() {
         scope?.cancel()
-        render(RecordingBus.state.value, RecordingBus.stopping.value, RecordingBus.pausedAt.value != null)
+        renderCurrent()
         val listening = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         scope = listening
         listening.launch {
-            combine(RecordingBus.state, RecordingBus.stopping, RecordingBus.pausedAt) { state, stopping, paused -> Triple(state, stopping, paused != null) }.collectLatest { (state, stopping, paused) ->
-                render(state, stopping, paused)
-                while (state is RecordingState.Recording && !stopping) {
-                    render(state, stopping, paused)
+            combine(RecordingBus.state, RecordingBus.stopping, RecordingBus.pausedAt, TilePresentation.lockedStart) { state, stopping, paused, request ->
+                Triple(state, recordTilePhase(state, stopping, request != null), paused != null)
+            }.collectLatest { (state, phase, paused) ->
+                render(state, phase, paused)
+                while (phase == RecordTilePhase.Recording) {
                     delay(1_000)
+                    render(state, phase, paused)
                 }
             }
         }
@@ -51,47 +51,60 @@ class RecordTileService : TileService() {
 
     override fun onClick() {
         val state = RecordingBus.state.value
-        Log.i(TAG, "event=tile_click phase=${recordTilePhase(state, RecordingBus.stopping.value)}")
-        if (RecordingBus.stopping.value) return
-        if (state is RecordingState.Recording || state is RecordingState.Starting) {
-            RecordingBus.stopping.value = true
-            runCatching { startService(RecordingService.stopIntent(this)) }.onFailure { RecordingBus.stopping.value = false; Log.w(TAG, "event=tile_stop_rejected", it) }
-            if (!isLocked) present(existingOnly = true)
-            return
+        val phase = currentPhase(state)
+        Log.i(TAG, "event=tile_click phase=$phase")
+        when (phase) {
+            RecordTilePhase.Recording -> if ((state as RecordingState.Recording).purpose == CapturePurpose.NOTE) stopRecording()
+                else android.widget.Toast.makeText(this, R.string.capture_recording_busy, android.widget.Toast.LENGTH_SHORT).show()
+            RecordTilePhase.Starting, RecordTilePhase.Stopping -> Unit
+            RecordTilePhase.Idle -> if (isLocked) openRecordingCard(fromLockedShade = true) else present()
         }
-        present(existingOnly = false)
     }
 
-    private fun present(existingOnly: Boolean) {
-        if (isLocked) {
-            openRecordingCard(existingOnly, fromLockedShade = true)
-            return
+    private fun stopRecording() {
+        RecordingBus.stopping.value = true
+        runCatching { checkNotNull(startService(RecordingService.stopIntent(this))) }.onFailure {
+            RecordingBus.stopping.value = false
+            Log.w(TAG, "event=tile_stop_rejected", it)
         }
-        if (!existingOnly && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+    }
+
+    private fun present() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             runCatching { openActivity(AppEntry.intent(this)) }.onFailure { showStartError() }
             return
         }
-        val inApp = runCatching { TilePresentation.inApp?.invoke(existingOnly, ::openActivity) }
-            .onFailure { Log.w(TAG, "event=tile_app_rejected type=${it.javaClass.simpleName}") }
-        if (inApp.getOrNull() == true) {
-            Log.i(TAG, "event=tile_app_open")
-            return
-        }
-        if (TilePresentation.show?.invoke(this, existingOnly) == true) {
+        if (!TilePresentation.compactAvailable && presentInApp()) return
+        if (TilePresentation.show?.invoke(this) == true) {
             Log.i(TAG, "event=tile_dialog_open")
             return
         }
-        openRecordingCard(existingOnly)
+        if (TilePresentation.compactAvailable && presentInApp()) return
+        openRecordingCard()
     }
 
-    private fun openRecordingCard(existingOnly: Boolean, fromLockedShade: Boolean = false) {
+    private fun presentInApp(): Boolean {
+        val opened = runCatching { TilePresentation.inApp?.invoke(::openActivity) }
+            .onFailure { Log.w(TAG, "event=tile_app_rejected type=${it.javaClass.simpleName}") }.getOrNull() == true
+        if (opened) Log.i(TAG, "event=tile_app_open")
+        return opened
+    }
+
+    private fun openRecordingCard(fromLockedShade: Boolean = false) {
+        val request = if (fromLockedShade) TilePresentation.requestLockedStart() ?: return else null
+        if (request != null) renderCurrent()
         Log.i(TAG, "event=tile_card_open")
-        val card = AppEntry.recording(this, existingOnly)
+        val card = AppEntry.recording(this)
             .putExtra(AppEntry.TILE_RECORDING_EXTRA, true)
             .putExtra(AppEntry.LOCKED_SHADE_RECORDING_EXTRA, fromLockedShade)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (request != null) card.putExtra(AppEntry.LOCKED_SHADE_REQUEST_EXTRA, request)
         runCatching { openActivity(card) }
-            .onFailure { Log.w(TAG, "event=tile_card_rejected", it); showStartError() }
+            .onFailure {
+                if (request != null) TilePresentation.releaseLockedStart(request)
+                Log.w(TAG, "event=tile_card_rejected", it)
+                showStartError()
+            }
     }
 
     private fun showStartError() = android.widget.Toast.makeText(this, R.string.tile_start_failed, android.widget.Toast.LENGTH_LONG).show()
@@ -111,17 +124,37 @@ class RecordTileService : TileService() {
     }
 
     private var lastPhase: RecordTilePhase? = null
-    private fun render(state: RecordingState, stopping: Boolean, paused: Boolean) {
+
+    private fun currentPhase(state: RecordingState) =
+        recordTilePhase(state, RecordingBus.stopping.value, TilePresentation.lockedStart.value != null)
+
+    private fun renderCurrent() {
+        val state = RecordingBus.state.value
+        render(state, currentPhase(state), RecordingBus.pausedAt.value != null)
+    }
+
+    private fun render(state: RecordingState, phase: RecordTilePhase, paused: Boolean) {
         val tile = qsTile ?: return
-        val phase = recordTilePhase(state, stopping)
         if (phase != lastPhase) { lastPhase = phase; Log.i(TAG, "event=tile_state phase=$phase") }
-        tile.label = getString(R.string.tile_label)
-        tile.icon = Icon.createWithResource(this, if (phase == RecordTilePhase.Recording) R.drawable.ic_action_stop else R.drawable.ic_action_record)
-        tile.state = when (phase) { RecordTilePhase.Recording -> Tile.STATE_ACTIVE; RecordTilePhase.Stopping -> Tile.STATE_UNAVAILABLE; else -> Tile.STATE_INACTIVE }
+        val recording = state as? RecordingState.Recording
+        val noteStop = phase == RecordTilePhase.Recording && recording?.purpose == CapturePurpose.NOTE
+        val startingOnKeyguard = phase == RecordTilePhase.Starting && isLocked
+        tile.label = getString(when {
+            noteStop -> R.string.recording_stop
+            startingOnKeyguard -> R.string.tile_starting
+            else -> R.string.tile_label
+        })
+        tile.icon = Icon.createWithResource(this, if (noteStop) R.drawable.ic_action_stop else R.drawable.ic_action_record)
+        tile.state = when {
+            phase == RecordTilePhase.Stopping -> Tile.STATE_UNAVAILABLE
+            phase == RecordTilePhase.Recording -> Tile.STATE_ACTIVE
+            else -> Tile.STATE_INACTIVE
+        }
         tile.subtitle = when (phase) {
-            RecordTilePhase.Starting -> getString(R.string.tile_starting)
+            RecordTilePhase.Starting -> if (startingOnKeyguard) null else getString(R.string.tile_starting)
             RecordTilePhase.Stopping -> getString(R.string.tile_saving)
-            RecordTilePhase.Recording -> getString(if (paused) R.string.recording_bar_paused else R.string.recording_bar_on, formatDuration(RecordingBus.recordedMs((state as RecordingState.Recording).startedAtMs)))
+            RecordTilePhase.Recording ->
+                getString(if (paused) R.string.recording_bar_paused else R.string.recording_bar_on, formatDuration(RecordingBus.recordedMs((state as RecordingState.Recording).startedAtMs)))
             RecordTilePhase.Idle -> getString(R.string.tile_idle)
         }
         tile.updateTile()

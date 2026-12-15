@@ -13,12 +13,8 @@ import android.util.Log
 import com.govorun.echo.AppSettings
 import com.govorun.echo.Journal
 import com.govorun.echo.R
-import com.govorun.echo.recognition.RecognitionStatus
-import com.govorun.echo.recognition.LiveResult
 import com.govorun.echo.recognition.NoteQueue
-import com.govorun.echo.recognition.RecognitionClient
 import com.govorun.echo.recognition.Transcriber
-import com.govorun.echo.recognition.WorkGate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -39,7 +35,6 @@ class RecordingService : Service() {
     @Volatile private var capMs = NOTE_CAP_MS
     @Volatile private var startedAtWall = System.currentTimeMillis()
     @Volatile private var currentMode = MODE_NOTE
-
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val callbackExecutor = Executors.newSingleThreadExecutor()
     private lateinit var transcriber: Transcriber
@@ -48,40 +43,23 @@ class RecordingService : Service() {
     @Volatile private var recognition: CaptureRecognition? = null
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     @Volatile private var appendBaseMs: Long? = null
-
-    private var worker: Thread? = null
+    @Volatile private var worker: Thread? = null
+    @Volatile private var nextCapture: CaptureStart? = null
+    private var capturePause = CapturePause()
+    private var captureRequest: String? = null
+    private var destroyed = false
     @Volatile private var inputSession: RecordingMicrophone? = null
     private var captureWakeLock: PowerManager.WakeLock? = null
     private var queueWakeLock: PowerManager.WakeLock? = null
-
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-        val root = NoteStore.root(this)
-        val client = RecognitionClient(this)
-        val gate = WorkGate(this)
-        transcriber =
-            Transcriber(
-                root,
-                client,
-                keepAudio = { true },
-                onFailure = { Journal.add(this, Journal.RECOGNITION, getString(com.govorun.echo.errorLabel(it))) },
-                onEvent = { event -> RecordingTexts.recognitionEvent(this, event)?.let { Journal.add(this, Journal.RECOGNITION, it) } },
-                onFinished = { SavedNotice.show(this, it) }, pace = { RecognitionStatus.holdWhile { worker != null && RecordingBus.pausedAt.value == null }; gate.paceChunk() },
-            )
-        queue =
-            NoteQueue(
-                scope = scope,
-                transcriber = transcriber,
-                waitForGate = {
-                    gate.awaitAllowed()
-                    // A recording is the one thing the person is doing now: no file goes on while it records (paused, Govorun is free).
-                    RecognitionStatus.holdWhile { worker != null && RecordingBus.pausedAt.value == null }
-                },
-                onChange = ::onQueueChanged,
-                onNoteDone = { noteId -> afterNoteDone(this, noteId) },
-            )
+        val (engine, jobs) = recordingQueue(this, scope, {
+            worker != null && RecordingBus.pausedAt.value == null
+        }, ::onQueueChanged)
+        transcriber = engine
+        queue = jobs
     }
 
     override fun onStartCommand(
@@ -95,31 +73,60 @@ class RecordingService : Service() {
             return START_NOT_STICKY
         }
         when (intent?.action) {
-            ACTION_START -> start(intent.getStringExtra(EXTRA_MODE) ?: MODE_NOTE, intent.getStringExtra(EXTRA_APPEND_TO),
-                intent.getStringExtra(EXTRA_TAG), CapturePurpose.of(intent.getStringExtra(CapturePurpose.FIELD)))
-            ACTION_STOP -> {
+            RecordingIntents.ACTION_START -> requestStart(intent)
+            RecordingIntents.ACTION_STOP -> {
+                val request = intent.getStringExtra(RecordingIntents.EXTRA_CAPTURE_REQUEST)
+                if (request != null && (request != captureRequest || worker == null)) {
+                    stopIfIdle()
+                    return START_NOT_STICKY
+                }
                 if (worker != null) RecordingBus.stopping.value = true
                 else { RecordingBus.state.value = RecordingState.Idle; RecordingBus.stopping.value = false; stopIfIdle() }
                 Log.i(TAG, "event=stop_requested")
                 stopReason = stopReason ?: STOP_USER
+                capturePause.wake()
             }
-            ACTION_CANCEL_RECORDING -> if (worker != null && !RecordingBus.stopping.value) {
+            RecordingIntents.ACTION_CANCEL_RECORDING -> if (worker != null && !RecordingBus.stopping.value) {
                 stopReason = STOP_CANCEL
                 RecordingBus.stopping.value = true
+                capturePause.wake()
             }
-            ACTION_TRANSCRIBE -> intent.getStringExtra(EXTRA_NOTE_ID)?.let(::requeue)
-            ACTION_POSTPONE -> intent.getStringExtra(EXTRA_NOTE_ID)?.let { transcriber.postpone(it) }
-            ACTION_RESUME -> resumePending()
-            ACTION_IMPORT -> intent.data?.let { importFile(it, intent.getBooleanExtra(FileImport.EXTRA_SPEECH_FILTER, false)) }
-            ACTION_KEEP -> { recognition?.speech?.resume(); cues.clearWarning() }
-            ACTION_PAUSE_RECORDING -> cues.pause(true)
-            ACTION_CONTINUE_RECORDING -> { recognition?.speech?.resume(); cues.pause(false) }
+            RecordingIntents.ACTION_TRANSCRIBE -> intent.getStringExtra(RecordingIntents.EXTRA_NOTE_ID)?.let(::requeue)
+            RecordingIntents.ACTION_POSTPONE -> intent.getStringExtra(RecordingIntents.EXTRA_NOTE_ID)?.let { transcriber.postpone(it) }
+            RecordingIntents.ACTION_RESUME -> resumePending()
+            RecordingIntents.ACTION_IMPORT -> intent.data?.let { importFile(it, intent.getBooleanExtra(FileImport.EXTRA_SPEECH_FILTER, false)) }
+            RecordingIntents.ACTION_KEEP -> { recognition?.speech?.resume(); cues.clearWarning() }
+            RecordingIntents.ACTION_PAUSE_RECORDING ->
+                if (canPause() && capturePause.requestPause()) cues.pause(true)
+            RecordingIntents.ACTION_CONTINUE_RECORDING -> if (canPause()) capturePause.requestResume()
         }
         return START_NOT_STICKY
     }
+    private fun canPause() = RecordingBus.state.value is RecordingState.Recording && !RecordingBus.stopping.value
 
-    private fun start(mode: String, appendTo: String?, tag: String?, purpose: CapturePurpose) {
-        if (worker != null) return
+    private fun requestStart(intent: Intent) {
+        val request = RecordingIntents.captureStart(intent)
+        if (worker == null) { start(request); return }
+        synchronized(NoteStore) {
+            val paused = RecordingBus.pausedNote()
+            if (paused == null || !capturePause.waitingForResume || request.purpose != CapturePurpose.NOTE ||
+                !RecordingIntents.replacesPause(intent, paused) || request.appendTo == paused.noteId) {
+                if (request.appendTo != null) android.widget.Toast.makeText(this, R.string.capture_recording_busy, android.widget.Toast.LENGTH_SHORT).show()
+                return
+            }
+            if (request.appendTo != null && !NoteStore.isAppendable(NoteStore.noteDir(this, request.appendTo))) {
+                android.widget.Toast.makeText(this, R.string.append_unavailable, android.widget.Toast.LENGTH_SHORT).show()
+                return
+            }
+            nextCapture = request
+            RecordingBus.stopping.value = true
+            stopReason = stopReason ?: STOP_USER
+            capturePause.wake()
+        }
+    }
+
+    private fun start(request: CaptureStart) {
+        val (mode, appendTo, tag, purpose, requestId) = request
         RecordingBus.stopping.value = false
         RecordingBus.state.value = RecordingState.Starting
         startedAtWall = System.currentTimeMillis()
@@ -133,27 +140,29 @@ class RecordingService : Service() {
         }
         if (filesDir.usableSpace < StopPolicy.MIN_FREE_BYTES) return fail("storage_low")
         stopReason = null
+        capturePause = CapturePause()
+        captureRequest = requestId
         currentMode = mode
         capMs = when {
             purpose == CapturePurpose.COMMAND -> com.govorun.echo.commands.CommandPolicy.current().maximumRecordingSeconds * 1_000L
             mode == MODE_NOTE -> NOTE_CAP_MS
             else -> LONG_CAP_MS
         }
-        val input = RecordingMicrophone(this, AppSettings.microphone(this)) {
-            Journal.add(this, Journal.RECORDING, getString(R.string.journal_microphone_fallback))
-        }
+        val input = RecordingMicrophone(this, AppSettings.microphone(this))
         inputSession = input
-        worker = Thread({ beginCapture(input, mode, appendTo, tag, purpose) }, "echo-capture").also { it.start() }
+        worker = Thread({ beginCapture(input, mode, appendTo, tag, purpose, requestId) }, "echo-capture").also { it.start() }
     }
 
-    private fun beginCapture(input: RecordingMicrophone, mode: String, appendTo: String?, tag: String?, purpose: CapturePurpose) {
+    private fun beginCapture(input: RecordingMicrophone, mode: String, appendTo: String?, tag: String?, purpose: CapturePurpose, requestId: String?) {
         var record: AudioRecord? = null
+        var completed = false
         val startingLock = partialWakeLock("echo:input", 10_000L)
         try {
             record = input.open(BUFFER_BYTES) { stopReason != null }
-            if (record == null) {
+            if (record == null || record.activeRecordingConfiguration?.isClientSilenced == true) {
                 mainHandler.post {
                     worker = null
+                    captureRequest = null
                     if (stopReason != null) {
                         RecordingBus.state.value = RecordingState.Discarded
                         RecordingBus.stopping.value = false
@@ -165,31 +174,39 @@ class RecordingService : Service() {
             }
             val prepared = prepareCapture(this, mode, appendTo, tag, purpose)
             appendBaseMs = prepared.appendBaseMs
-            capturePrepared(record, prepared, input, purpose)
+            capturePrepared(record, prepared, input, purpose, requestId)
+            completed = true
         } catch (error: Exception) {
             Log.e(TAG, "event=microphone_start_failed", error)
             recognition?.detach()?.cancel()
             recognition = null
-            mainHandler.post { worker = null; fail("microphone_unavailable") }
+            mainHandler.post {
+                worker = null
+                captureRequest = null
+                nextCapture = null
+                if (error is AppendUnavailable) android.widget.Toast.makeText(this, R.string.append_unavailable, android.widget.Toast.LENGTH_SHORT).show()
+                fail(if (error is AppendUnavailable) "append_unavailable" else "microphone_unavailable")
+            }
         } finally {
             startingLock?.takeIf { it.isHeld }?.release()
             runCatching { record?.stop() }
             runCatching { record?.release() }
             input.close()
             if (inputSession === input) inputSession = null
+            if (completed) mainHandler.post(::captureCompleted)
         }
     }
 
-    private fun capturePrepared(record: AudioRecord, prepared: PreparedCapture, input: RecordingMicrophone, purpose: CapturePurpose) {
+    private fun capturePrepared(record: AudioRecord, prepared: PreparedCapture, input: RecordingMicrophone, purpose: CapturePurpose, requestId: String?) {
         val (noteId, dir, startedAtMs) = prepared
         RecordingBus.liveProblem.value = null
-        val recognition = CaptureRecognition(this, dir)
+        val recognition = CaptureRecognition(this, dir, purpose)
         this.recognition = recognition
         recognition.start()
         Journal.add(this, Journal.RECORDING, getString(R.string.journal_rec_started, if (currentMode == MODE_NOTE) getString(R.string.journal_mode_note) else getString(R.string.journal_mode_long)))
         captureWakeLock = partialWakeLock("echo:capture", LONG_CAP_MS + WAKE_LOCK_SLACK_MS)
         cues.started()
-        capture(record, dir, noteId, startedAtMs, input, purpose, recognition)
+        capture(record, dir, noteId, startedAtMs, input, purpose, recognition, requestId)
     }
 
     private fun capture(
@@ -200,8 +217,11 @@ class RecordingService : Service() {
         input: RecordingMicrophone,
         purpose: CapturePurpose,
         recognition: CaptureRecognition,
+        requestId: String?,
     ) {
-        val active = RecordingState.Recording(noteId, currentMode, startedAtMs, purpose)
+        val active = RecordingState.Recording(noteId, currentMode, startedAtMs, purpose, requestId)
+        val baseMs = appendBaseMs ?: 0L
+        RecordingBus.writtenPositionMs = baseMs
         RecordingBus.state.value = active
         if (purpose != CapturePurpose.COMMAND) RecordingNotification.refreshWhenActive(this, active) { notification(recording = true) }
         val archive = ContinuousArchive(dir)
@@ -214,14 +234,32 @@ class RecordingService : Service() {
                 stopRequested = { stopReason ?: recognition.speech.commandStop(purpose, recognition.session, recognition.dictating) },
                 environment = { recordingEnvironment(this) },
                 idleMs = { recognition.speech.idleMs(recognition.session) },
-                feed = { buffer, length -> recognition.session?.feed(buffer, length) },
+                feed = recognition::feed,
+                onRecordedBytes = { bytes, peaks ->
+                    RecordingBus.writtenPositionMs = baseMs + NoteStore.durationMs(bytes)
+                    active.waveform.value = peaks
+                },
                 onRoute = { type -> Journal.add(this, Journal.RECORDING, getString(R.string.journal_route, Microphone.routeName(this, type))) },
-                reopen = { input.open(BUFFER_BYTES) { stopReason != null } },
+                reopen = { cancelled -> input.open(BUFFER_BYTES, cancelled) },
                 acceptsInput = input::accepts,
                 onMicRecovered = { Journal.add(this, Journal.RECORDING, getString(R.string.journal_mic_recovered)) },
                 archive = archive,
-                onSilenced = { now -> mainHandler.post { recognition.microphoneSilenced(now) } },
-                paused = { recognition.dictating || RecordingBus.pausedAt.value != null },
+                onSilenced = { now -> mainHandler.post { if (!capturePause.paused) recognition.microphoneSilenced(now) } },
+                paused = { recognition.dictating },
+                manualPause = capturePause,
+                onManualPause = { paused ->
+                    if (paused) input.releaseRoute() else {
+                        recognition.speech.resume()
+                        recognition.microphoneSilenced(false)
+                    }
+                    recognition.manualPause(paused)
+                    if (!paused) mainHandler.post {
+                        if (RecordingBus.state.value == active && canPause() && !capturePause.paused) {
+                            cues.pause(false)
+                        }
+                    }
+                },
+                onResumeFailed = { input.releaseRoute(); cues.resumeFailed(active) },
             ).run(callbackExecutor)
         input.close()
         finish(dir, noteId, startedAtMs, result, archive, purpose)
@@ -238,12 +276,35 @@ class RecordingService : Service() {
         val durationMs = NoteStore.durationMs(result.bytes)
         captureWakeLock?.takeIf { it.isHeld }?.release()
         captureWakeLock = null
-        val session = recognition?.detach()
+        val capture = recognition
+        val session = capture?.detach()
         recognition = null
         val base = appendBaseMs
         appendBaseMs = null
         val cancelled = result.stopReason == STOP_CANCEL
-        if (durationMs < MIN_NOTE_MS || cancelled || result.stopReason == STOP_COMMAND_NO_SPEECH) {
+        val hasAttachments = synchronized(NoteStore) {
+            RecordingBus.stopping.value = true
+            com.govorun.echo.notes.CaptureAttachment.exists(dir)
+        }
+        RecordingTexts.stopped(this, durationMs, result.stopReason, result.silencedMs, result.pausedMs).forEach { Journal.add(this, Journal.RECORDING, it) }
+        if (hasAttachments && base == null && durationMs < MIN_NOTE_MS) {
+            session?.cancel()
+            archive?.discard()
+            NoteStore.updateMeta(dir) {
+                put("state", NoteStore.STATE_DONE)
+                put("mode", com.govorun.echo.notes.NoteText.MODE)
+                put("unseen", true)
+                put("durationMs", 0L)
+            }
+            if (cancelled) {
+                NoteTrash.move(NoteStore.root(this), NoteTrash.root(this), listOf(noteId))
+                publishCaptureEnd(RecordingState.Discarded)
+                cues.stopped()
+            } else {
+                publishCaptureEnd(RecordingState.Saved(noteId, 0, result.stopReason, purpose))
+                cues.saved()
+            }
+        } else if (durationMs < MIN_NOTE_MS || cancelled || result.stopReason == STOP_COMMAND_NO_SPEECH) {
             session?.cancel()
             if (cancelled && base == null && durationMs >= MIN_NOTE_MS) {
                 // «Отмена» on a new recording: its sound is closed as it is, and it waits in the trash unrecognized.
@@ -256,8 +317,7 @@ class RecordingService : Service() {
                 if (base != null) NoteStore.putBack(dir) else NoteStore.remove(dir)
             }
             cues.stopped()
-            RecordingBus.state.value = if (cancelled) RecordingState.Discarded else RecordingState.Failed("too_short")
-            RecordingBus.stopping.value = false
+            publishCaptureEnd(if (cancelled) RecordingState.Discarded else RecordingState.Failed("too_short"))
         } else {
             NoteStore.updateMeta(dir) {
                 put("durationMs", (base ?: 0L) + durationMs)
@@ -267,24 +327,35 @@ class RecordingService : Service() {
                 put("silencedMs", optLong("silencedMs") * (if (base != null) 1 else 0) + result.silencedMs)
                 put("state", NoteStore.STATE_RECOGNIZING)
             }
-            // The screen is told at once; the minute still being compressed is waited for after that, before recognition starts.
-            RecordingBus.state.value = RecordingState.Saved(noteId, (base ?: 0L) + durationMs, result.stopReason, purpose)
-            RecordingBus.stopping.value = false
-            Log.i(TAG, "event=state_saved")
-            cues.saved()
-            // A stream started again mid-recording gives no final text: closed at once, it does not keep Govorun busy for the file.
-            if (session?.isInterim == true) session.cancel() else session?.finish()
-            archive?.finish()
-            if (archive != null) ContinuousArchive.seal(dir)
-            queue.submit(
-                noteId,
-                live = session?.let { s -> { s.awaitText(LIVE_END_TIMEOUT_MS)?.let { text -> LiveResult(text, s.phrases()) } } },
-            )
+            // Until submit, returning to the app must not enqueue the same note as a recovered file.
+            finishing.add(noteId)
+            try {
+                publishCaptureEnd(RecordingState.Saved(noteId, (base ?: 0L) + durationMs, result.stopReason, purpose))
+                Log.i(TAG, "event=state_saved")
+                session?.finish()
+                cues.saved()
+                archive?.finish()
+                if (archive != null) ContinuousArchive.seal(dir)
+                queue.submit(noteId) { capture?.awaitTake(session, result.bytes, LIVE_END_TIMEOUT_MS) }
+            } finally {
+                finishing.remove(noteId)
+            }
         }
         Log.i(TAG, "event=finished note=$noteId bytes=${result.bytes} reason=${result.stopReason}")
-        RecordingTexts.stopped(this, durationMs, result.stopReason, result.silencedMs, result.pausedMs).forEach { Journal.add(this, Journal.RECORDING, it) }
+    }
+    private fun publishCaptureEnd(state: RecordingState) {
+        RecordingBus.state.value = state
+        RecordingBus.stopping.value = nextCapture != null
+    }
+
+    private fun captureCompleted() {
+        if (destroyed) return
         worker = null
+        captureRequest = null
         stopReason = null
+        val next = nextCapture
+        nextCapture = null
+        if (next != null) { start(next); return }
         if (!queue.isIdle) RecordingNotification.enterForeground(this, notification(getString(R.string.recognizing_title), recording = false))
         stopIfIdle()
     }
@@ -308,6 +379,7 @@ class RecordingService : Service() {
     private val importing = java.util.concurrent.atomic.AtomicInteger(0)
 
     private fun requeue(noteId: String) {
+        if (noteId in finishing) return
         RecordingNotification.enterForeground(this, notification(getString(R.string.recognizing_title), recording = worker != null))
         // Busy-waiting: try at once. Otherwise to the queue; a recording or a short file (under 5 min) never waits behind an hour.
         if (queue.isWorking(noteId)) transcriber.retryNow() else queue.requeue(noteId, urgent = NoteImport.isQuick(NoteStore.noteDir(this, noteId)))
@@ -315,11 +387,12 @@ class RecordingService : Service() {
 
     /** After a crash or a reboot: finish whatever was left behind. */
     private fun resumePending() {
-        val active = (RecordingBus.state.value as? RecordingState.Recording)?.noteId
-        val ids = NoteStore.pendingNoteIds(this, active).filterNot(NoteImport.preparing::contains)
+        val ids = NoteStore.pendingNoteIds(this, RecordingBus::ownsCapture)
+            .filterNot { it in NoteImport.preparing || it in finishing || queue.isWorking(it) }
         if (ids.isNotEmpty()) Journal.add(this, Journal.RECOGNITION, getString(R.string.journal_resume, ids.size))
         RecordingNotification.enterForeground(this, notification(getString(R.string.recognizing_title), recording = worker != null))
         ids.forEach { id ->
+            if (RecordingBus.ownsCapture(id)) return@forEach
             if (NoteStore.isAppendable(NoteStore.noteDir(this, id))) {
                 // The queue may be compressing this very note right now; only a cut-off one is finished here.
                 if (!queue.isWorking(id) && finishing.add(id)) {
@@ -347,13 +420,19 @@ class RecordingService : Service() {
     }
 
     private fun stopIfIdle() {
+        if (android.os.Looper.myLooper() != mainHandler.looper) {
+            mainHandler.post(::stopIfIdle)
+            return
+        }
         if (worker != null || !queue.isIdle || importing.get() > 0) return
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
+        destroyed = true
         stopReason = stopReason ?: STOP_USER
+        capturePause.wake()
         inputSession?.close()
         recognition?.detach()?.cancel()
         scope.cancel()
@@ -369,7 +448,6 @@ class RecordingService : Service() {
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
-
     private fun notification(title: String = getString(R.string.recording_title), recording: Boolean): Notification =
         RecordingNotification.build(this, title, recording, startedAtWall, recording && cues.warning)
 
@@ -380,20 +458,6 @@ class RecordingService : Service() {
     }
 
     companion object {
-        const val ACTION_START = "com.govorun.echo.START"
-        const val ACTION_STOP = "com.govorun.echo.STOP"
-        const val ACTION_TRANSCRIBE = "com.govorun.echo.TRANSCRIBE"
-        const val ACTION_POSTPONE = "com.govorun.echo.POSTPONE"
-        const val ACTION_RESUME = "com.govorun.echo.RESUME"
-        const val ACTION_IMPORT = "com.govorun.echo.IMPORT"
-        const val ACTION_KEEP = "com.govorun.echo.KEEP"
-        const val ACTION_PAUSE_RECORDING = "com.govorun.echo.PAUSE"
-        const val ACTION_CONTINUE_RECORDING = "com.govorun.echo.CONTINUE"
-        const val ACTION_CANCEL_RECORDING = "com.govorun.echo.CANCEL"
-        const val EXTRA_NOTE_ID = "note_id"
-        const val EXTRA_MODE = "mode"
-        const val EXTRA_APPEND_TO = "append_to"
-        const val EXTRA_TAG = "tag"
         const val MODE_NOTE = "note"
         const val MODE_LONG = "long"
         const val STOP_USER = "user"
@@ -421,27 +485,14 @@ class RecordingService : Service() {
             appendTo: String? = null,
             tag: String? = null,
             purpose: CapturePurpose = CapturePurpose.NOTE,
-        ): Intent =
-            Intent(context, RecordingService::class.java)
-                .setAction(ACTION_START)
-                .putExtra(EXTRA_MODE, mode)
-                .putExtra(CapturePurpose.FIELD, purpose.id)
-                .apply {
-                    appendTo?.let { putExtra(EXTRA_APPEND_TO, it) }
-                    tag?.let { putExtra(EXTRA_TAG, it) }
-                }
+            requestId: String? = null,
+            afterPause: RecordingState.Recording? = null,
+        ): Intent = RecordingIntents.start(context, mode, appendTo, tag, purpose, requestId, afterPause)
 
-        fun stopIntent(context: Context): Intent = Intent(context, RecordingService::class.java).setAction(ACTION_STOP)
-
-        fun pauseIntent(context: Context, on: Boolean): Intent = Intent(context, RecordingService::class.java).setAction(if (on) ACTION_PAUSE_RECORDING else ACTION_CONTINUE_RECORDING)
-
-        fun resumeIntent(context: Context): Intent = Intent(context, RecordingService::class.java).setAction(ACTION_RESUME)
-
-        fun transcribeIntent(
-            context: Context,
-            noteId: String,
-        ): Intent = Intent(context, RecordingService::class.java).setAction(ACTION_TRANSCRIBE).putExtra(EXTRA_NOTE_ID, noteId)
-
-        fun postponeIntent(context: Context, noteId: String): Intent = Intent(context, RecordingService::class.java).setAction(ACTION_POSTPONE).putExtra(EXTRA_NOTE_ID, noteId)
+        fun stopIntent(context: Context, requestId: String? = null): Intent = RecordingIntents.stop(context, requestId)
+        fun pauseIntent(context: Context, on: Boolean): Intent = RecordingIntents.pause(context, on)
+        fun resumeIntent(context: Context): Intent = RecordingIntents.resume(context)
+        fun transcribeIntent(context: Context, noteId: String): Intent = RecordingIntents.transcribe(context, noteId)
+        fun postponeIntent(context: Context, noteId: String): Intent = RecordingIntents.postpone(context, noteId)
     }
 }

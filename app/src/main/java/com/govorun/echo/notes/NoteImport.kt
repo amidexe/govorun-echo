@@ -18,6 +18,7 @@ import com.govorun.echo.audio.LivePeaks
  * is. Either way the sound is decoded once to raw audio for Govorun, and the bars are measured in the same pass.
  */
 internal object NoteImport {
+    const val QUICK_FILE_MS = 5 * 60_000L
     private const val MIN_BYTES = 3_200L
 
     /** The new note's id once its audio is ready for recognition; null if the file could not be read (the note then says so). */
@@ -178,7 +179,7 @@ internal object NoteImport {
     /** A recording, or a file under five minutes: it goes in the queue's quick lane and never waits behind an hour-long import. */
     fun isQuick(dir: java.io.File): Boolean {
         val meta = runCatching { JSONObject(java.io.File(dir, "meta.json").readText()) }.getOrNull() ?: return true
-        return meta.optString("mode") != MODE || meta.optLong("durationMs") < 5 * 60_000L
+        return meta.optString("mode") != MODE || meta.optLong("durationMs") < QUICK_FILE_MS
     }
     const val PREPARING = "preparing"
 }

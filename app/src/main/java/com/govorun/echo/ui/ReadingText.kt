@@ -61,6 +61,7 @@ import com.adamglin.phosphoricons.regular.Pause
 import com.adamglin.phosphoricons.regular.Play
 import com.govorun.echo.R
 import com.govorun.echo.formatDuration
+import com.govorun.echo.notes.CaptureAttachment
 import com.govorun.echo.notes.CutModel
 import com.govorun.echo.notes.NoteStore
 import com.govorun.echo.notes.WordFix
@@ -82,12 +83,22 @@ internal fun ReadingText(
     find: FindInNote? = null,
     /** Whether the text keeps the spoken word in view; false once the person scrolled away to read ahead (TextCard). */
     follow: Boolean = true,
+    attachments: List<CaptureAttachment> = emptyList(),
     /** A word or a minute was tapped to play: the text follows the sound again. */
     onFollow: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val timed = note.phrases.isNotEmpty() && note.audio.isNotEmpty()
     val model = remember(note.phrases, note.text, timed) { noteText(note) }
+    val quoteHeight = captureQuoteHeight()
+    val (imageLines, quoteLines) = with(LocalDensity.current) {
+        val line = style.lineHeight.toPx()
+        kotlin.math.ceil(captureRowHeight.toPx() / line).toInt().coerceAtLeast(1) to
+            kotlin.math.ceil(quoteHeight.toPx() / line).toInt().coerceAtLeast(1)
+    }
+    val media = remember(model, attachments, imageLines, quoteLines) {
+        CaptureTranscriptLayout(model, attachments, imageLines, quoteLines)
+    }
     // A settled note whose text is the words shown, one after another: the fix lands exactly on them.
     val fixable =
         remember(model, note.text, note.state, note.appending, note.archiving) {
@@ -95,7 +106,7 @@ internal fun ReadingText(
                 (!timed || CutModel.textFollowsWords(note.text, model.words.map { it.text }))
         }
     val state = remember(model) { TextFieldState(model.text) }
-    var layout by remember(model) { mutableStateOf<TextLayoutResult?>(null) }
+    var layout by remember(model, media) { mutableStateOf<TextLayoutResult?>(null) }
     val position = player?.positionMs?.takeIf { timed }
     val spoken = position?.let { at -> model.words.indexOfLast { it.startMs <= at }.takeIf { it >= 0 } }
     val active = position?.let { at -> model.paragraphs.indexOfLast { it.second <= at }.takeIf { it >= 0 } }
@@ -130,7 +141,7 @@ internal fun ReadingText(
         if (!follow) return@LaunchedEffect
         val result = layout ?: return@LaunchedEffect
         val word = spoken ?: return@LaunchedEffect
-        val at = model.rangeOf(word).min
+        val at = media.visualOffset(model.rangeOf(word).min)
         if (at < result.layoutInput.text.length) requester.bringIntoView(result.getBoundingBox(at).inflate(margin))
     }
     // The find being shown is kept in view as the arrows step through them.
@@ -138,7 +149,8 @@ internal fun ReadingText(
     LaunchedEffect(shownFind, layout) {
         val result = layout ?: return@LaunchedEffect
         val range = shownFind ?: return@LaunchedEffect
-        if (range.min < result.layoutInput.text.length) requester.bringIntoView(result.getBoundingBox(range.min).inflate(margin))
+        val at = media.visualOffset(range.min)
+        if (at < result.layoutInput.text.length) requester.bringIntoView(result.getBoundingBox(at).inflate(margin))
     }
     val lit by rememberUpdatedState(spoken)
     val highlight = MaterialTheme.colorScheme.primaryContainer
@@ -158,12 +170,15 @@ internal fun ReadingText(
                     .drawBehind {
                         val result = layout ?: return@drawBehind
                         val length = result.layoutInput.text.length
-                        lit?.let { model.rangeOf(it) }?.let { range -> if (range.max <= length) drawPath(result.getPathForRange(range.min, range.max), highlight) }
+                        lit?.let { media.visualRange(model.rangeOf(it)) }?.let { range -> if (range.max <= length) drawPath(result.getPathForRange(range.min, range.max), highlight) }
                         // The search's words over the spoken one: they are what was asked for.
                         find?.let { f ->
-                            f.finds.forEachIndexed { k, it -> if (it.range.max <= length) drawPath(result.getPathForRange(it.range.min, it.range.max), if (k == f.current) foundNow else found) }
+                            f.finds.forEachIndexed { k, it ->
+                                val range = media.visualRange(it.range)
+                                if (range.max <= length) drawPath(result.getPathForRange(range.min, range.max), if (k == f.current) foundNow else found)
+                            }
                         }
-                    }.pointerInput(model, timed) {
+                    }.pointerInput(model, timed, media) {
                         // A tap, seen before the text takes it: it plays from the word and leaves any selection; a long press goes on
                         // to the text, which selects.
                         awaitEachGesture {
@@ -176,7 +191,7 @@ internal fun ReadingText(
                             if (!timed) return@awaitEachGesture
                             val line = result.getLineForVerticalPosition(up.position.y)
                             if (up.position.x < result.getLineLeft(line) || up.position.x > result.getLineRight(line)) return@awaitEachGesture
-                            val word = model.wordAround(result.getOffsetForPosition(up.position)) ?: return@awaitEachGesture
+                            val word = model.wordAround(media.textOffset(result.getOffsetForPosition(up.position))) ?: return@awaitEachGesture
                             onFollow()
                             act.onPlayFrom(note.id, model.words[word].startMs)
                         }
@@ -210,16 +225,16 @@ internal fun ReadingText(
                         }
                     },
             readOnly = true,
+            outputTransformation = media.transformation,
             textStyle = style.copy(color = MaterialTheme.colorScheme.onSurface),
             cursorBrush = SolidColor(Color.Transparent),
-            onTextLayout = { result -> layout = result() },
+            onTextLayout = { result -> layout = result()?.takeIf { it.layoutInput.text.length == media.visualLength } },
         )
         val result = layout
         if (timed && result != null) {
             // Each paragraph's time beside its first line; a tap on it plays from there.
             model.paragraphs.forEachIndexed { index, (offset, ms) ->
-                if (offset > result.layoutInput.text.length) return@forEachIndexed
-                val y = result.getLineTop(result.getLineForOffset(offset)).toInt()
+                val y = result.getLineTop(result.getLineForOffset(media.visualOffset(offset))).toInt()
                 Text(
                     formatDuration(ms),
                     modifier =
@@ -230,6 +245,13 @@ internal fun ReadingText(
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onFollow(); actions.onPlayFrom(note.id, ms) },
                     style = MaterialTheme.typography.labelMedium,
                     color = if (index == active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            media.rows.forEach { row ->
+                val y = result.getLineTop(result.getLineForOffset(row.visualStart)).toInt()
+                CaptureAttachmentBlocks(
+                    row.items, note, actions.onPlayFrom,
+                    Modifier.offset { IntOffset(0, y) }.padding(start = 52.dp),
                 )
             }
         }

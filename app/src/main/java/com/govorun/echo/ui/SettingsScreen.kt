@@ -119,15 +119,14 @@ internal fun SettingsScreen(
                 item {
                     SettingsSection("", showTitle = false) {
                         MicrophoneSetting()
-                        GovorunKeyEntry(actions.onOpenAccessibility)
-                        if (com.govorun.echo.BuildConfig.HAS_HOTKEY) {
-                            if (state.serviceEnabled) {
-                                SwitchRow(PhosphorIcons.Regular.SpeakerHigh, R.string.settings_hotkey_switch, R.string.settings_hotkey_switch_text, state.hotkeyEnabled, actions.onHotkey)
-                            } else {
-                                HotkeyEntry(actions.onOpenAccessibility)
+                        if (com.govorun.echo.BuildConfig.CAPTURE_EXPERIMENT) {
+                            var attachSharedText by remember { mutableStateOf(AppSettings.attachSharedText(context)) }
+                            SwitchRow(PhosphorIcons.Regular.FileText, R.string.capture_share_setting,
+                                R.string.capture_share_setting_text, attachSharedText) {
+                                attachSharedText = it
+                                AppSettings.setAttachSharedText(context, it)
                             }
                         }
-                        SettingsLinkRow(PhosphorIcons.Regular.SquaresFour, stringResource(R.string.settings_tile_title), onClick = actions.onAddTile)
                         SilenceStopSetting()
                         EmptyNotesSetting()
                     }
@@ -138,6 +137,19 @@ internal fun SettingsScreen(
                         RecordingTapsSetting()
                         SavedNoticeSetting()
                         ActionSoundsSetting()
+                    }
+                }
+                item {
+                    SettingsSection(stringResource(R.string.settings_group_quick_launch)) {
+                        SettingsLinkRow(PhosphorIcons.Regular.SquaresFour, stringResource(R.string.settings_tile_title), onClick = actions.onAddTile)
+                        GovorunKeyEntry(actions.onOpenAccessibility)
+                        if (com.govorun.echo.BuildConfig.HAS_HOTKEY) {
+                            if (state.serviceEnabled) {
+                                SwitchRow(PhosphorIcons.Regular.SpeakerHigh, R.string.settings_hotkey_switch, R.string.settings_hotkey_switch_text, state.hotkeyEnabled, actions.onHotkey)
+                            } else {
+                                HotkeyEntry(actions.onOpenAccessibility)
+                            }
+                        }
                     }
                 }
                 item { RecordingHelpRow() }

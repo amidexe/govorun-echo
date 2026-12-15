@@ -1,6 +1,5 @@
 package com.govorun.echo.recognition
 
-import android.os.ParcelFileDescriptor
 import com.govorun.echo.notes.NoteStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
@@ -27,6 +26,8 @@ interface RecognitionFeed {
 
     /** Where in the sound to start: a note paused part-way goes on from there. */
     val fromMs: Long get() = 0L
+    /** A missing interval of a live recording, in exact PCM bytes. Never round a cut to whole milliseconds. */
+    val byteRange: LongRange? get() = null
     /** Explicit per-import choice; ordinary recordings always retain full file coverage. */
     val fileSpeechFilter: Boolean get() = false
 }
@@ -67,24 +68,25 @@ internal suspend fun awaitFed(
  */
 internal suspend fun pump(
     file: File,
-    sink: ParcelFileDescriptor,
+    out: java.io.OutputStream,
     feed: RecognitionFeed,
     activeAt: java.util.concurrent.atomic.AtomicLong,
     stopped: java.util.concurrent.atomic.AtomicBoolean,
     holding: java.util.concurrent.atomic.AtomicBoolean,
+    delivered: java.util.concurrent.atomic.AtomicBoolean,
 ) {
-    val total = file.length()
+    val range = feed.byteRange
+    val total = range?.let { it.last + 1 } ?: file.length()
     val totalMs = total * 1_000L / NoteStore.BYTES_PER_SECOND
     // 16-bit samples: the start is kept on a whole sample.
-    val skip = (feed.fromMs * NoteStore.BYTES_PER_SECOND / 1_000L).coerceIn(0L, total) and 1L.inv()
+    val skip = range?.first ?: ((feed.fromMs * NoteStore.BYTES_PER_SECOND / 1_000L).coerceIn(0L, total) and 1L.inv())
     try {
-        ParcelFileDescriptor.AutoCloseOutputStream(sink).use { out ->
-            file.inputStream().buffered(NoteStore.BYTES_PER_SECOND).use { input ->
-                var skipped = 0L
-                while (skipped < skip) skipped += input.skip(skip - skipped).takeIf { it > 0 } ?: break
+        out.use {
+            file.inputStream().use { input ->
+                input.channel.position(skip)
                 val chunk = ByteArray(NoteStore.BYTES_PER_SECOND)
                 var sent = skip
-                while (true) {
+                while (sent < total) {
                     holding.set(true)
                     val go = feed.beforeChunk()
                     holding.set(false)
@@ -93,13 +95,15 @@ internal suspend fun pump(
                         return
                     }
                     activeAt.set(System.currentTimeMillis())
-                    val read = input.read(chunk)
+                    val read = input.read(chunk, 0, minOf(total - sent, chunk.size.toLong()).toInt())
                     if (read <= 0) break
                     out.write(chunk, 0, read)
                     sent += read
                     activeAt.set(System.currentTimeMillis())
                     feed.fed(sent * 1_000L / NoteStore.BYTES_PER_SECOND, totalMs)
                 }
+                // Set before closing the pipe: only then may onStopped commit a complete transcript.
+                delivered.set(sent == total)
             }
         }
     } catch (_: java.io.IOException) {

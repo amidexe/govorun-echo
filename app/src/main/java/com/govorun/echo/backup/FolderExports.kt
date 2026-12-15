@@ -86,7 +86,7 @@ internal object FolderExports {
             for (dir in notes) {
                 checkAccess()
                 val meta = readMeta(dir) ?: continue
-                if (!ReadableNotes.eligible(dir, meta) || !ReadableNotes.matches(meta, config.tags)) continue
+                if (!ReadableNotes.eligible(dir, meta, config.options) || !ReadableNotes.matches(meta, config.tags)) continue
                 val legacy = legacyRecord(meta, tree.toString())
                 val base = legacy?.optString("base")?.takeIf { BackupFolder.parseName("$it.txt") != null }
                     ?: stableBase(dir.name, meta.optLong("startedAtMs"))
@@ -111,7 +111,7 @@ internal object FolderExports {
                         conflict = true
                         continue
                     }
-                    val digest = doc.sound?.let(PortableArchive::sha) ?: stamp
+                    val digest = doc.file?.let(PortableArchive::sha) ?: stamp
                     if (actual != digest) {
                         ledger.put(doc.name, FolderLedger.Entry(actual, digest, null))
                         SafeFolderWrite.write(resolver, present, root, doc.mime, doc.name, checkAccess, beforePublish = {
@@ -137,7 +137,7 @@ internal object FolderExports {
     }
 
     internal fun sourceStamp(doc: ReadableNotes.Document): String =
-        doc.sound?.let { "${it.name}:${it.length()}:${it.lastModified()}" } ?: CopyReceipt.hash(checkNotNull(doc.text))
+        doc.file?.let { "${it.name}:${it.length()}:${it.lastModified()}" } ?: CopyReceipt.hash(checkNotNull(doc.text))
 
     private fun readMeta(dir: File) = runCatching { JSONObject(File(dir, "meta.json").readText()) }.getOrNull()
     internal fun stableBase(id: String, started: Long): String =

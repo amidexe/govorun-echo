@@ -87,11 +87,13 @@ object NoteStore {
     fun remove(dir: File): Boolean = dir.deleteRecursively().also { if (it) forget(dir.parentFile ?: return@also, dir.name) }
 
     /** Joins finished notes into one new note (oldest first) and removes the originals ([NoteMerge]). */
+    @Synchronized
     fun merge(
         root: File,
         ids: List<String>,
         inOrder: Boolean = false,
-    ): String? = NoteMerge.merge(root, ids, inOrder)
+        staging: File = root,
+    ): String? = NoteMerge.merge(root, ids, inOrder, staging)
 
     fun noteDir(
         context: Context,
@@ -126,12 +128,13 @@ object NoteStore {
         dir: File,
         state: String,
         textFile: File,
+        interrupted: Boolean,
     ): String {
         val saved = runCatching { textFile.readText() }.getOrNull()
         val live = runCatching { File(dir, "live.txt").readText() }.getOrDefault("")
         return when {
             saved == null -> live
-            (state == STATE_RECORDING || state == STATE_RECOGNIZING) && live.isNotBlank() -> listOf(saved.trim(), live.trim()).filter { it.isNotEmpty() }.joinToString("\n\n")
+            (state == STATE_RECORDING || state == STATE_RECOGNIZING || interrupted) && live.isNotBlank() -> listOf(saved.trim(), live.trim()).filter { it.isNotEmpty() }.joinToString("\n\n")
             else -> saved
         }
     }
@@ -283,15 +286,20 @@ object NoteStore {
     /** Notes that still need work and have no live recording behind them. */
     fun pendingNoteIds(
         context: Context,
-        recordingNoteId: String?,
+        inUse: (String) -> Boolean,
+        recoverInterrupted: Boolean = false,
     ): List<String> =
         root(context)
-            .listFiles { file -> file.isDirectory && file.name != recordingNoteId }
+            .listFiles { file -> file.isDirectory }
             .orEmpty()
             .filter { dir ->
-                val state = runCatching { JSONObject(File(dir, "meta.json").readText()).optString("state") }.getOrDefault("")
+                if (inUse(dir.name)) return@filter false
+                val state = runCatching {
+                    val saved = JSONObject(File(dir, "meta.json").readText()).optString("state")
+                    if (recoverInterrupted && saved == STATE_RECORDING) InterruptedRecording.recover(dir, inUse) else saved
+                }.getOrNull()
                 // A finished note with raw audio left next to it was cut off while its audio was being compressed.
-                state == STATE_RECORDING || state == STATE_RECORDED || state == STATE_RECOGNIZING || (state == STATE_DONE && pcmFile(dir).exists())
+                state == STATE_RECORDED || state == STATE_RECOGNIZING || (state == STATE_DONE && pcmFile(dir).exists())
             }.map { it.name }
 
     /** A continuation that recorded nothing or was cancelled: the note goes back as it was, and nothing heard in it stays. */
@@ -386,6 +394,7 @@ object NoteStore {
         val fair: NoteFair? = null,
         val itogi: NoteItogi? = null,
         val unseen: Boolean? = null,
+        val hasAttachments: Boolean = false,
     ) {
         /** Written to after it was made: by continuations kept with their places, or earlier ones known only by the last time. */
         val continued: Boolean get() = appends.isNotEmpty() || modifiedAtMs - startedAtMs > CONTINUED_AFTER_MS
@@ -435,7 +444,8 @@ object NoteStore {
                 runCatching {
                     val metaFile = File(dir, "meta.json")
                     val textFile = File(dir, "text.txt")
-                    val stamp = metaFile.lastModified() * 31 + metaFile.length() + textFile.lastModified() + textFile.length()
+                    val stamp = metaFile.lastModified() * 31 + metaFile.length() + textFile.lastModified() + textFile.length() +
+                        File(dir, "attachments").lastModified()
                     cache[dir.name]?.takeIf { it.stamp == stamp }?.let { return@runCatching it.entry }
                     val meta = JSONObject(metaFile.readText())
                     if (CommandHistory.isCommand(meta)) {
@@ -444,6 +454,7 @@ object NoteStore {
                     }
                     if (CapturePurpose.read(meta) == CapturePurpose.COMMAND) return@runCatching null
                     val state = meta.optString("state", STATE_RECORDED)
+                    val hasAttachments = CaptureAttachment.exists(dir)
                     val entry =
                         Entry(
                             id = dir.name,
@@ -462,9 +473,10 @@ object NoteStore {
                             archiving = state == STATE_DONE && pcmFile(dir).exists(),
                             appending = meta.has("appendFromMs"),
                             canSplit = NoteSplit.canSplit(meta),
+                            hasAttachments = hasAttachments,
                             parts = meta.optJSONArray("parts")?.let { a -> (0 until a.length()).map { a.getJSONObject(it).let { p -> Part(p.optLong("startedAtMs"), p.optLong("modifiedAtMs"), p.optString("text"), appendsOf(p.optJSONArray("appends"))) } } }.orEmpty(),
                             modifiedAtMs = meta.optLong("modifiedAtMs").takeIf { it > 0 } ?: meta.optLong("startedAtMs"),
-                            text = if (meta.optString("mode") == NoteText.MODE) NoteText.read(dir, meta).trim() else textOf(dir, state, textFile),
+                            text = if (meta.optString("mode") == NoteText.MODE) NoteText.read(dir, meta).trim() else textOf(dir, state, textFile, meta.optString("error") == com.govorun.echo.CAPTURE_ERROR_INTERRUPTED),
                             live = if (state == STATE_RECORDING) runCatching { File(dir, "live.txt").readText().trim() }.getOrDefault("") else "",
                             appends = appendsOf(meta.optJSONArray("appends")),
                             title = meta.optString("title"),

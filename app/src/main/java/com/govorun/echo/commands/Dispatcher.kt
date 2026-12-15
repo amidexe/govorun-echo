@@ -7,6 +7,7 @@ import android.os.VibratorManager
 import com.govorun.echo.Journal
 import com.govorun.echo.R
 import com.govorun.echo.notes.CommandHistory
+import com.govorun.echo.notes.InterruptedRecording
 import com.govorun.echo.notes.NoteStore
 import com.govorun.echo.CAPTURE_STOP_CAP
 import com.govorun.echo.CapturePurpose
@@ -54,6 +55,10 @@ object Dispatcher {
         val purpose = CapturePurpose.read(meta)
         val previous = meta.optJSONObject("command")
         if (!mayMatch(purpose, previous != null, force)) return null
+        if (!force && meta.optString("stopReason") == InterruptedRecording.REASON) {
+            if (purpose == CapturePurpose.COMMAND) rejectCapture(context, dir, R.string.error_recording_interrupted)
+            return null
+        }
         if (force && previous != null) {
             val active = previous.optString("phase") == "processing" && System.currentTimeMillis() - previous.optLong("requestedAtMs") < CommandPolicy.current().timeoutSeconds * 1000L
             if (previous.optBoolean("ok") || previous.optString("phase") in setOf("dispatching", "unknown") || active) return null

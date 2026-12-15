@@ -2,8 +2,10 @@ package com.govorun.echo.ui
 
 import android.app.AlertDialog
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
 import android.widget.Toast
+import androidx.core.content.FileProvider
 import com.govorun.echo.R
 import com.govorun.echo.recognition.Outcome
 import com.govorun.echo.recognition.FAILED_PROTOCOL
@@ -12,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 internal suspend fun runSelfTest(
     context: android.content.Context,
@@ -51,6 +54,20 @@ internal fun android.app.Activity.copyText(text: String) {
 internal fun android.app.Activity.shareText(text: String) {
     if (text.isBlank()) return
     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+    startActivity(Intent.createChooser(send, null))
+}
+
+/** Shares only the prepared files, with a temporary grant for the selected receiver. */
+internal fun Context.shareExportFiles(files: List<File>, type: String) {
+    val uris = files.map { FileProvider.getUriForFile(this, "$packageName.files", it) }
+    val send = if (uris.size == 1) {
+        Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris.single())
+    } else {
+        Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+    }
+    send.type = type
+    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    send.clipData = ClipData.newRawUri("", uris.first()).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
     startActivity(Intent.createChooser(send, null))
 }
 

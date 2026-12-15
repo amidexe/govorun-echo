@@ -203,6 +203,7 @@ private fun NoteScreenContent(
                 canEdit,
                 busy,
                 actions,
+                textDraft = textDraft,
                 goBack = goBack,
                 onFragmentBack = { if (current?.changed == true) leaving = true else leave() },
                 stepFind = stepFind,

@@ -36,7 +36,7 @@ class MainActivity : ComponentActivity() {
     internal var pendingOpen by mutableStateOf<Intent?>(null)
     internal var noteConfirmation: AlertDialog? = null
     private var tileStartRequestedAt: Long? = null
-    private val presentTile: (Boolean, (Intent) -> Unit) -> Boolean = ::presentTileInApp
+    private val presentTile: ((Intent) -> Unit) -> Boolean = ::presentTileInApp
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -96,7 +96,7 @@ class MainActivity : ComponentActivity() {
         com.govorun.echo.export.ExportCache.cleanAsync(this)
         resumes++
         com.govorun.echo.backup.BackupFolder.syncAsync(this)
-        housekeepOnResume()
+        housekeepOnResume(lifecycleScope)
     }
 
     override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
@@ -116,11 +116,11 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
-    private fun presentTileInApp(existingOnly: Boolean, collapse: (Intent) -> Unit): Boolean {
+    private fun presentTileInApp(collapse: (Intent) -> Unit): Boolean {
         if (isFinishing) return false
         collapse(Intent(this, MainActivity::class.java).setAction(RETURN_FROM_TILE)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NO_ANIMATION))
-        tileStartRequestedAt = if (existingOnly) null else SystemClock.elapsedRealtime()
+        tileStartRequestedAt = SystemClock.elapsedRealtime()
         if (hasWindowFocus()) startRequestedTileRecording()
         return true
     }

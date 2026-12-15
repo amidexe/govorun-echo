@@ -12,10 +12,13 @@ import org.json.JSONObject
 import java.io.File
 
 internal data class PreparedCapture(val noteId: String, val dir: File, val startedAtMs: Long, val appendBaseMs: Long?)
+internal class AppendUnavailable : IllegalStateException()
 
 /** Same file transaction for phone and headset: input is ready before any existing note is changed. */
 internal fun prepareCapture(context: Context, mode: String, appendTo: String?, tag: String?, purpose: CapturePurpose): PreparedCapture = synchronized(NoteStore) {
-    val existing = appendTo?.let { File(NoteStore.root(context), it) }?.takeIf { NoteStore.isAppendable(it) }
+    val existing = appendTo?.let { id ->
+        NoteStore.noteDir(context, id).takeIf(NoteStore::isAppendable) ?: throw AppendUnavailable()
+    }
     val (noteId, dir) = if (existing != null) existing.name to existing else NoteStore.newNote(context)
     val startedAtMs = System.currentTimeMillis()
     val base = existing?.let { NoteStore.durationOf(it) }

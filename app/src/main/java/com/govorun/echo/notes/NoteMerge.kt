@@ -2,6 +2,9 @@ package com.govorun.echo.notes
 
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.util.UUID
 
 /**
  * Joining finished notes into one: their sound files move into the new note one after another, their word times shift by where
@@ -13,11 +16,14 @@ internal object NoteMerge {
     fun merge(
         root: File,
         ids: List<String>,
-        inOrder: Boolean = false,
+        inOrder: Boolean,
+        staging: File,
     ): String? {
+        if (ids.distinct().size != ids.size) return null
         val sources =
             ids.mapNotNull { id ->
                 val dir = File(root, id)
+                if (File(dir, "undo").exists()) return null
                 val meta = runCatching { JSONObject(File(dir, "meta.json").readText()) }.getOrNull() ?: return@mapNotNull null
                 if (meta.optString("state") != NoteStore.STATE_DONE) return@mapNotNull null
                 Triple(dir, meta, runCatching { File(dir, "text.txt").readText() }.getOrDefault(""))
@@ -25,9 +31,23 @@ internal object NoteMerge {
         if (sources.size < 2 || sources.size != ids.size) return null
         // The order the owner selected them in, or by time when no order was chosen.
         val ordered = if (inOrder) sources else sources.sortedBy { it.second.optLong("startedAtMs") }
-        val id = "${System.currentTimeMillis()}-merged"
-        val target = File(root, id).apply { mkdirs() }
-        File(target, "text.txt").writeText(ordered.joinToString("\n\n") { it.third.trim() })
+        val id = "${System.currentTimeMillis()}-merged-${UUID.randomUUID().toString().take(8)}"
+        val target = Files.createTempDirectory(staging.toPath(), ".merge-").toFile()
+        try {
+            prepare(ordered, target)
+            Files.move(target.toPath(), File(root, id).toPath(), ATOMIC_MOVE)
+        } catch (_: Exception) {
+            return null
+        } finally {
+            target.deleteRecursively()
+        }
+        ordered.forEach { NoteStore.remove(it.first) }
+        return id
+    }
+
+    private fun prepare(ordered: List<Triple<File, JSONObject, String>>, target: File) {
+        val transcript = ordered.joinToString("\n\n") { it.third.trim() }
+        File(target, "text.txt").writeText(transcript)
         val audio = JSONObject()
         File(target, "chunks").mkdirs()
         var index = 0
@@ -42,10 +62,18 @@ internal object NoteMerge {
             NoteStore.readPhrases(dir).takeIf { parts.isNotEmpty() }?.let { phrases -> joinedPhrases += phrases.map { it.shifted(offsetMs) } }
             parts.forEach { part ->
                 val name = "%03d.%s".format(index++, part.file.substringAfterLast('.'))
-                if (File(dir, "chunks/${part.file}").renameTo(File(target, "chunks/$name"))) {
-                    audio.put(name, part.ms)
-                    files.put(name)
-                }
+                com.govorun.echo.UserFiles.linkOrCopy(File(dir, "chunks/${part.file}"), File(target, "chunks/$name"))
+                audio.put(name, part.ms)
+                files.put(name)
+            }
+            val audioMs = parts.sumOf { it.ms }
+            val attachments = JSONObject()
+            CaptureAttachment.entries(dir).forEach { entry ->
+                val position = CaptureAttachment.position(entry)?.coerceIn(0, audioMs) ?: 0
+                val suffix = entry.takeIf(File::isFile)?.extension?.let { ".$it" }.orEmpty()
+                val name = "${offsetMs + position}_${CaptureAttachment.receivedAt(entry)}_${UUID.randomUUID()}$suffix"
+                CaptureAttachment.copyEntry(entry, target, name)
+                attachments.put(entry.name, name)
             }
             passport.put(
                 JSONObject()
@@ -59,11 +87,17 @@ internal object NoteMerge {
                     .put("tags", meta.optJSONArray("tags") ?: org.json.JSONArray())
                     .put("title", meta.optString("title"))
                     .put("titleAuto", meta.optBoolean("titleAuto"))
+                    .apply {
+                        if (attachments.length() > 0) put("attachments", attachments)
+                        meta.optJSONArray("parts")?.let { put("parts", it) }
+                        meta.optJSONObject("fair")?.let { put("fair", it) }
+                        meta.optString("about").takeIf(String::isNotBlank)?.let { put("about", it) }
+                    }
                     .put("files", files)
                     .put("offsetMs", offsetMs)
-                    .put("audioMs", parts.sumOf { it.ms }),
+                    .put("audioMs", audioMs),
             )
-            offsetMs += parts.sumOf { it.ms }
+            offsetMs += audioMs
         }
         if (joinedPhrases.isNotEmpty()) NoteStore.writePhrases(target, joinedPhrases)
         val tags = ordered.flatMap { (_, meta, _) -> meta.optJSONArray("tags")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty() }.distinct()
@@ -83,7 +117,12 @@ internal object NoteMerge {
                 .apply { ordered.map { it.second }.firstOrNull { it.optString("title").isNotBlank() && !it.optBoolean("titleAuto") }?.let { put("title", it.optString("title")) } }
                 .put("state", NoteStore.STATE_DONE),
         )
-        ordered.forEach { NoteStore.remove(it.first) }
-        return id
+        val workingText = ordered.map { (_, meta, text) -> NoteFair.of(meta.optJSONObject("fair"), text) }
+        if (workingText.any { it != null }) {
+            val body = ordered.mapIndexed { index, (_, _, text) -> (workingText[index]?.text ?: text).trim() }
+                .filter(String::isNotEmpty).joinToString("\n\n")
+            check(NoteFair.write(checkNotNull(target.parentFile), target.name, transcript,
+                NoteFair("", "", body, madeAtMs = System.currentTimeMillis(), byHand = true)))
+        }
     }
 }

@@ -274,7 +274,7 @@ private fun Leading(
                     androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSecondaryContainer)
                 } else {
                     Icon(
-                        if (paused == null) PhosphorIcons.Regular.Pause else PhosphorIcons.Regular.Play,
+                        if (paused == null) PhosphorIcons.Regular.Pause else PhosphorIcons.Regular.Microphone,
                         contentDescription = stringResource(if (paused == null) R.string.action_pause else R.string.action_continue_recording),
                         tint = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.size(16.dp),

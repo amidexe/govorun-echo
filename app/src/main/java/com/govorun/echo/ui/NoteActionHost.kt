@@ -36,6 +36,7 @@ internal fun MainActivity.splitNote(
                 com.govorun.echo.notes.NoteSplit.split(
                         NoteStore.root(activity),
                         id,
+                        staging = activity.cacheDir,
                     )
                     ?.forEach {
                         com.govorun.echo.smart.itogiByItself(activity, it)
@@ -57,7 +58,7 @@ internal fun MainActivity.mergeNotes(ids: List<String>, scope: CoroutineScope, o
     ) {
         scope
             .launch(Dispatchers.IO) {
-                NoteStore.merge(NoteStore.root(activity), ids)?.let {
+                NoteStore.merge(NoteStore.root(activity), ids, staging = activity.cacheDir)?.let {
                     com.govorun.echo.smart.itogiByItself(activity, it)
                 }
             }
@@ -136,6 +137,7 @@ internal suspend fun Activity.appendRecording(
                 activity,
                 RecordingService.MODE_LONG,
                 appendTo = id,
+                afterPause = com.govorun.echo.record.RecordingBus.pausedNote(),
             )
         )
     } else {

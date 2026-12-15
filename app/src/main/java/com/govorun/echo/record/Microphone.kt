@@ -11,7 +11,7 @@ import com.govorun.echo.notes.NoteStore
 /** The microphone as a recording opens it, and the name of the way the sound comes in, for the journal. */
 internal object Microphone {
     @SuppressLint("MissingPermission")
-    fun open(bufferBytes: Int, input: android.media.AudioDeviceInfo): AudioRecord? {
+    fun open(bufferBytes: Int, input: android.media.AudioDeviceInfo, canSelect: () -> Boolean): AudioRecord? {
         val rate = NoteStore.SAMPLE_RATE
         val minBuffer =
             AudioRecord.getMinBufferSize(
@@ -41,7 +41,7 @@ internal object Microphone {
             return null
         }
         return try {
-            if (!record.setPreferredDevice(input)) {
+            if (!canSelect() || !record.setPreferredDevice(input)) {
                 record.release()
                 return null
             }

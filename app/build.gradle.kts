@@ -12,13 +12,17 @@ android {
         applicationId = "com.govorun.echo"
         minSdk = 31
         targetSdk = 35
-        versionCode = 292
-        versionName = "0.1.291"
+        versionCode = 332
+        versionName = "0.1.331"
         // Public identifier for the Android OAuth client. The device obtains its own token.
         manifestPlaceholders["YANDEX_CLIENT_ID"] = "b40b6b8a28a844cc8aca1298aca70e05"
         buildConfigField("String", "UPDATE_FEED", "\"\"")
         buildConfigField("boolean", "HAS_HOTKEY", "true")
         buildConfigField("boolean", "HAS_YANDEX_HOME", "true")
+        buildConfigField("boolean", "CAPTURE_EXPERIMENT", "false")
+        buildConfigField("boolean", "HAS_IMAGE_IMPORT", "false")
+        manifestPlaceholders["captureShareAttachments"] = false
+        manifestPlaceholders["recordingButtonTile"] = "false"
         // Smart functions are provided by Govorun in the same release for every distribution channel.
         buildConfigField("boolean", "HAS_SMART", "true")
         // Echo on a computer: the blind relay the phone sends a computer's notes through (relay/ in this repository).
@@ -39,6 +43,13 @@ android {
             // ... and a name of its own on the launcher, so two debug icons are told apart: -PechoDebugLabel="Эхо — синтетика".
             providers.gradleProperty("echoDebugLabel").orNull?.let { manifestPlaceholders["launcherLabel"] = it }
             versionNameSuffix = "-debug"
+            val captureExperiment = providers.gradleProperty("echoCaptureExperiment").orNull == "true"
+            buildConfigField("boolean", "CAPTURE_EXPERIMENT", captureExperiment.toString())
+            buildConfigField("boolean", "HAS_IMAGE_IMPORT", captureExperiment.toString())
+            manifestPlaceholders["captureShareAttachments"] = captureExperiment
+            if (captureExperiment) {
+                manifestPlaceholders["recordingButtonTile"] = "@bool/recording_button_tile_supported"
+            }
             buildConfigField("boolean", "HAS_SMART", "true")
             // The relay on the computer the phone or emulator is plugged into: go run ./relay, then adb reverse tcp:8787 tcp:8787.
             buildConfigField("String", "ECHO_WEB_RELAY", "\"http://127.0.0.1:8787\"")
@@ -54,6 +65,8 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // Volume-key capture is provided by Govorun; no separate accessibility service.
             buildConfigField("boolean", "HAS_HOTKEY", "false")
+            buildConfigField("boolean", "CAPTURE_EXPERIMENT", "true")
+            manifestPlaceholders["recordingButtonTile"] = "@bool/recording_button_tile_supported"
         }
     }
 

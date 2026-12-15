@@ -19,6 +19,9 @@ internal fun TileRecordingCard(
     purpose: CapturePurpose = CapturePurpose.NOTE,
     onOpenNote: ((String) -> Unit)? = null,
     fromLockedTile: Boolean = false,
+    onMinimize: (() -> Unit)? = null,
+    paused: Boolean = false,
+    onContinue: (() -> Unit)? = null,
 ) {
     val recording = state as? RecordingState.Recording
     val activePurpose = recording?.purpose ?: purpose
@@ -29,6 +32,7 @@ internal fun TileRecordingCard(
         failed || state is RecordingState.Failed -> stringResource(R.string.tile_start_failed)
         stopping -> stringResource(R.string.volume_key_saving)
         state is RecordingState.Saved -> stringResource(R.string.recording_channel)
+        recording != null && paused -> stringResource(R.string.recording_paused)
         recording != null -> stringResource(when (activePurpose) {
             CapturePurpose.NOTE -> R.string.capture_recording
             CapturePurpose.QUICK -> R.string.capture_quick_speak
@@ -45,5 +49,6 @@ internal fun TileRecordingCard(
         result = commandResult, onStop = onStop.takeIf { active }, onOpen = open,
         closeRequested = closeRequested,
         animateEntrance = !systemTransition, showBackdrop = !systemTransition,
-        fromLockedTile = fromLockedTile)
+        fromLockedTile = fromLockedTile, onMinimize = onMinimize.takeIf { active },
+        onContinue = onContinue.takeIf { active && paused && activePurpose == CapturePurpose.NOTE })
 }

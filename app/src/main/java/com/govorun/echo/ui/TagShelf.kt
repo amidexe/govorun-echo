@@ -172,6 +172,7 @@ internal fun TagShelf(
     onRename: (String, String, String?) -> Unit,
     onDelete: (String) -> Unit,
     fromArchive: Boolean,
+    showUntaggedUnstarred: Boolean,
     archiveCount: (List<String>) -> Int,
     taggedCount: (List<String>) -> Int,
     onArchive: (List<String>) -> Unit,
@@ -318,6 +319,19 @@ internal fun TagShelf(
     ) {
         Box(Modifier.weight(1f, fill = false)) {
             LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 8.dp)) {
+                if (showUntaggedUnstarred && !selecting && !cleaning && typed == null) {
+                    item(key = "untagged-unstarred") {
+                        ShelfLine(
+                            stringResource(R.string.tags_untagged_unstarred),
+                            MaterialTheme.colorScheme.outline,
+                            query = "",
+                            lit = filter.untaggedUnstarred,
+                            checked = filter.untaggedUnstarred,
+                            onClick = { show(none.copy(untaggedUnstarred = !filter.untaggedUnstarred)) },
+                            labelLines = 2,
+                        ) {}
+                    }
+                }
                 items(items, key = { it.key }) { item ->
                     when (item) {
                         is ShelfHead -> TagSection(item.title)

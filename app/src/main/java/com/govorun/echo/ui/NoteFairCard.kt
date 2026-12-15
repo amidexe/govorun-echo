@@ -169,6 +169,7 @@ internal fun FairCard(
     val waiting = remember(queue, note.id, state.making) { if (!state.making) com.govorun.echo.smart.FairQueue.entry(context, note.id) else null }
     val issue = rememberSmartIssue(waiting?.wait ?: state.failed, queue)
     val editing = state.editing
+    val attachments = rememberCaptureAttachments(note)
     LaunchedEffect(queue, note.id, editing) { state.refreshPreview(context, note) }
     val draft = state.draft
     LaunchedEffect(note.id, editing) {
@@ -207,11 +208,15 @@ internal fun FairCard(
                     onCancel = { state.cancel(context, note) },
                     formatted = true,
                 )
+                CaptureAttachmentBlocks(attachments, note, onPlayFrom = null, editQuotes = true)
                 EditorOriginalAction(note, state)
             }
             if (fair != null && !editing) {
                 SelectionContainer { FairMarkdownText(fair.text) }
                 if (note.mode != com.govorun.echo.notes.NoteText.MODE && !fair.fresh) Text(stringResource(R.string.fair_stale), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (!editing) {
+                CaptureAttachmentBlocks(attachments, note, actions.onPlayFrom)
             }
         }
     }
@@ -222,10 +227,17 @@ internal fun FairTool(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: Int,
     tint: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.Unspecified,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    androidx.compose.material3.IconButton(onClick = onClick, modifier = Modifier.size(48.dp)) {
-        androidx.compose.material3.Icon(icon, contentDescription = stringResource(label), modifier = Modifier.size(22.dp), tint = if (tint == androidx.compose.ui.graphics.Color.Unspecified) MaterialTheme.colorScheme.onSurface else tint)
+    androidx.compose.material3.IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp)) {
+        val iconColor = when {
+            !enabled -> androidx.compose.ui.graphics.Color.Unspecified
+            tint == androidx.compose.ui.graphics.Color.Unspecified -> MaterialTheme.colorScheme.onSurface
+            else -> tint
+        }
+        androidx.compose.material3.Icon(icon, contentDescription = stringResource(label), modifier = Modifier.size(22.dp),
+            tint = iconColor)
     }
 }
 

@@ -44,9 +44,13 @@ internal fun NoteEditTool(note: NoteStore.Entry, state: FairState, onEnter: () -
 }
 
 /** Improvement is a preview inside the editor; only the explicit Save commits it. */
+internal fun canImproveInEditor(note: NoteStore.Entry, state: FairState): Boolean =
+    state.editing && com.govorun.echo.smart.Smart.chosen() &&
+        (state.draft.text.isNotBlank() || note.text.isNotBlank()) && !state.busy
+
 @Composable
 internal fun RowScope.FairEditorAction(note: NoteStore.Entry, state: FairState) {
-    if (state.editing && com.govorun.echo.smart.Smart.chosen() && (state.draft.text.isNotBlank() || note.text.isNotBlank()) && !state.busy) {
+    if (canImproveInEditor(note, state)) {
         FairTool(PhosphorIcons.Regular.Sparkle, R.string.fair_action, MaterialTheme.colorScheme.primary) { state.choosing = true }
     }
 }

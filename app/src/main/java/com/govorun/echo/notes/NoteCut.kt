@@ -1,6 +1,7 @@
 package com.govorun.echo.notes
 
 import android.util.Log
+import com.govorun.echo.UserFiles.linkOrCopy
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -102,7 +103,7 @@ internal object NoteCut {
         dir: File,
         wantedSpans: List<Span>,
         transcode: (File, File, Double, Double) -> Boolean = CutSound::transcode,
-    ): Done? {
+    ): Done? = synchronized(NoteStore) {
         if (!canEdit(dir)) return null
         val meta = JSONObject(File(dir, "meta.json").readText())
         val parts = NoteStore.audioParts(meta)
@@ -134,10 +135,17 @@ internal object NoteCut {
                 val target = File(fresh, names[i])
                 if (piece.reused != null) linkOrCopy(piece.reused, target) else check(piece.file!!.renameTo(target)) { "place_failed" }
             }
+            copyAttachments(dir, work, line, total, keepUnknown = true)
             // The old state goes aside, then the two folders of sound swap; an edit cut off at any point is put back by [settle].
             val undo = setAside(dir)
             check(File(dir, "chunks").renameTo(File(undo, "chunks"))) { "swap_failed" }
             check(fresh.renameTo(File(dir, "chunks"))) { "swap_failed" }
+            val attachments = CaptureAttachment.attachmentDir(dir)
+            if (attachments.exists()) {
+                check(attachments.renameTo(CaptureAttachment.attachmentDir(undo))) { "attachment_swap_failed" }
+                val kept = CaptureAttachment.attachmentDir(work)
+                if (kept.exists()) check(kept.renameTo(attachments)) { "attachment_swap_failed" }
+            }
             if (newText != null) writeAtomically(File(dir, "text.txt"), newText.first)
             CutModel.writePhrases(dir, newPhrases)
             if (bars != null) AudioPeaks.saveBars(dir, bars) else File(dir, "peaks2.bin").delete()
@@ -236,6 +244,11 @@ internal object NoteCut {
             if (chunks.exists()) chunks.deleteRecursively()
             check(old.renameTo(chunks)) { "restore_failed" }
         }
+        val attachments = CaptureAttachment.attachmentDir(dir)
+        val savedAttachments = CaptureAttachment.attachmentDir(undo)
+        if (savedAttachments.exists()) {
+            check(attachments.deleteRecursively() && savedAttachments.renameTo(attachments)) { "attachment_restore_failed" }
+        }
         listOf("text.txt", "segments.json", "peaks2.bin").forEach { name ->
             val saved = File(undo, name)
             if (saved.exists()) saved.copyTo(File(dir, name), overwrite = true) else File(dir, name).delete()
@@ -244,15 +257,6 @@ internal object NoteCut {
         File(undo, "meta.json").takeIf { it.exists() }?.let { NoteStore.writeMeta(dir, JSONObject(it.readText()), touched = false) }
         undo.deleteRecursively()
         File(dir, WORK).deleteRecursively()
-    }
-
-    /** A whole file shared by the old and the new state: a second name for the same data, or a copy where links are not possible. */
-    private fun linkOrCopy(
-        source: File,
-        target: File,
-    ) {
-        val linked = runCatching { java.nio.file.Files.createLink(target.toPath(), source.toPath()) }.isSuccess
-        if (!linked) source.copyTo(target, overwrite = true)
     }
 
     /** Makes a new note of [fromMs]-[toMs]: its sound, its text and its words with their times; the note itself stays as it is. */
@@ -270,7 +274,7 @@ internal object NoteCut {
         id: String,
         spans: List<Span>,
         transcode: (File, File, Double, Double) -> Boolean = CutSound::transcode,
-    ): String? {
+    ): String? = synchronized(NoteStore) {
         val dir = File(root, id)
         val meta = runCatching { JSONObject(File(dir, "meta.json").readText()) }.getOrNull() ?: return null
         val parts = NoteStore.audioParts(meta)
@@ -301,6 +305,7 @@ internal object NoteCut {
             }
             File(target, "text.txt").writeText(newText)
             CutModel.writePhrases(target, newPhrases)
+            copyAttachments(dir, target, line, total)
             AudioPeaks.savedBars(dir, total)?.let { AudioPeaks.saveBars(target, CutModel.cutPeaks(it, line.kept)) }
             NoteStore.writeMeta(
                 target,
@@ -327,6 +332,17 @@ internal object NoteCut {
             return null
         } finally {
             work.deleteRecursively()
+        }
+    }
+
+    private fun copyAttachments(dir: File, target: File, line: CutModel.Timeline, total: Long, keepUnknown: Boolean = false) {
+        CaptureAttachment.entries(dir).forEach { entry ->
+            val position = CaptureAttachment.position(entry)?.coerceIn(0, total)?.toDouble()
+            if (position == null) {
+                if (keepUnknown) CaptureAttachment.copyEntry(entry, target)
+            } else if (line.keeps(position) || (position == total.toDouble() && line.kept.last().toMs == position)) {
+                CaptureAttachment.copyEntry(entry, target, CaptureAttachment.at(entry, line.map(position).roundToLong()))
+            }
         }
     }
 

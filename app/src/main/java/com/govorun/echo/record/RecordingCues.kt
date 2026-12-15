@@ -3,7 +3,9 @@ package com.govorun.echo.record
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.widget.Toast
 import com.govorun.echo.AppSettings
+import com.govorun.echo.R
 
 /**
  * What the person feels and steers around a recording besides the sound: a firm tap when it starts and two when it is saved
@@ -22,7 +24,8 @@ internal class RecordingCues(
     private val check =
         object : Runnable {
             override fun run() {
-                val warn = StopPolicy.warnsOfSilence(silentForMs(), AppSettings.silenceStopMs(context))
+                val warn = RecordingBus.pausedAt.value == null &&
+                    StopPolicy.warnsOfSilence(silentForMs(), AppSettings.silenceStopMs(context))
                 if (warn != warned) {
                     warned = warn
                     if (warn && taps()) feedback.tap()
@@ -53,6 +56,14 @@ internal class RecordingCues(
         }
         warned = false
         onChange()
+    }
+
+    fun resumeFailed(recording: RecordingState.Recording) {
+        handler.post {
+            if (RecordingBus.state.value == recording && RecordingBus.pausedAt.value != null && !RecordingBus.stopping.value) {
+                Toast.makeText(context, R.string.recording_resume_failed, Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun unpause() {

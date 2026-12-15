@@ -1,7 +1,5 @@
 package com.govorun.echo.ui
 
-import android.content.ClipData
-import android.content.Intent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -190,18 +188,7 @@ internal class NotesExporter(
     private fun nameOf(note: NoteStore.Entry): String = com.govorun.echo.export.Exporter.uniqueNames(listOf(com.govorun.echo.export.ExportItem(note.startedAtMs, "", emptyList()))).single()
 
     /** One file with its own type, or several together for apps that take more than one. */
-    private fun share(files: List<java.io.File>) {
-        val uris = files.map { androidx.core.content.FileProvider.getUriForFile(activity, "${activity.packageName}.files", it) }
-        val send =
-            if (uris.size == 1) {
-                Intent(Intent.ACTION_SEND).setType(typeOf(files.single())).putExtra(Intent.EXTRA_STREAM, uris.single())
-            } else {
-                Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*").putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
-            }
-        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        send.clipData = ClipData.newRawUri("", uris.first()).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
-        activity.startActivity(Intent.createChooser(send, null))
-    }
+    private fun share(files: List<File>) = activity.shareExportFiles(files, files.singleOrNull()?.let(::typeOf) ?: "*/*")
 
     private fun typeOf(file: java.io.File): String =
         when (file.extension) {

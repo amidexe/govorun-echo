@@ -56,6 +56,7 @@ import com.adamglin.phosphoricons.regular.ClockClockwise
 import com.adamglin.phosphoricons.regular.ClockCounterClockwise
 import com.adamglin.phosphoricons.regular.Pause
 import com.adamglin.phosphoricons.regular.Play
+import com.adamglin.phosphoricons.regular.Microphone
 import com.adamglin.phosphoricons.regular.ArrowsInLineHorizontal
 import com.adamglin.phosphoricons.regular.Stop
 import com.adamglin.phosphoricons.regular.X
@@ -156,11 +157,11 @@ internal fun InlinePlayer(
     if (!standalone) {
         Box(modifier.fillMaxWidth().padding(top = 10.dp)) { track() }
     } else {
-        val writing = note.state == NoteStore.STATE_RECORDING
-        val preparing = !writing && note.audio.isEmpty()
         val stopping by com.govorun.echo.record.RecordingBus.stopping.collectAsState()
         val live by com.govorun.echo.record.RecordingBus.state.collectAsState()
-        val sessionStart = (live as? com.govorun.echo.record.RecordingState.Recording)?.startedAtMs ?: note.startedAtMs
+        val session = (live as? com.govorun.echo.record.RecordingState.Recording)?.takeIf { it.noteId == note.id }
+        val writing = note.state == NoteStore.STATE_RECORDING && session != null
+        val preparing = !writing && note.audio.isEmpty()
         // Play on the left, record on the right, the tape between them: while writing, they are pause and stop, the tape the recording.
         Column(modifier.fillMaxWidth().padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -170,10 +171,10 @@ internal fun InlinePlayer(
                     androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
                 }
             } else {
-                // While writing, the play button pauses the recording and goes on with it; stop is on the right.
+                // Capture and playback share the dock, with distinct icons for resuming each one.
                 val paused by com.govorun.echo.record.RecordingBus.pausedAt.collectAsState()
                 DockButton(
-                    icon = if (writing) (if (paused == null) PhosphorIcons.Regular.Pause else PhosphorIcons.Regular.Play) else if (loaded && player.playing) PhosphorIcons.Regular.Pause else PhosphorIcons.Regular.Play,
+                    icon = if (writing) (if (paused == null) PhosphorIcons.Regular.Pause else PhosphorIcons.Regular.Microphone) else if (loaded && player.playing) PhosphorIcons.Regular.Pause else PhosphorIcons.Regular.Play,
                     description = stringResource(if (writing) (if (paused == null) R.string.action_pause else R.string.action_continue_recording) else if (loaded && player.playing) R.string.action_pause else R.string.action_play),
                     enabled = !(writing && stopping),
                     filled = !writing,
@@ -185,7 +186,7 @@ internal fun InlinePlayer(
                 DockButton(
                     icon = if (writing) recordingStopGlyph() else recordIcon,
                     description = stringResource(if (writing) R.string.action_stop else recordLabel),
-                    enabled = true,
+                    enabled = writing || note.state != NoteStore.STATE_RECORDING,
                     filled = true,
                     recordAction = true,
                     size = 52.dp,
@@ -199,7 +200,7 @@ internal fun InlinePlayer(
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f), horizontalArrangement = Arrangement.Start) { if (!writing && !preparing) SpeedChip() }
             if (writing) {
-                ElapsedText(sessionStart, if (note.appending) note.durationMs else 0L)
+                ElapsedText(checkNotNull(session).startedAtMs, if (note.appending) note.durationMs else 0L)
                 // As on the card: the standing clock says why it stands.
                 val pausedNow by com.govorun.echo.record.RecordingBus.pausedAt.collectAsState()
                 if (pausedNow != null) Text(" · " + stringResource(R.string.status_paused), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)

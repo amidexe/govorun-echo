@@ -136,7 +136,7 @@ internal fun NotesScreen(
                 visibleNotes(notes, tab, filter, query, statusText = { resources.getString(statusLabel(it)) }, colorOf = { tagColorIndex(it, actions.tagStyles[it]) }, found = found, anyWord = anyWord, aliasOf = { actions.tagStyles[it]?.shortName.orEmpty() })
             }.also { shown[0] = it }
         } else {
-            shown[0].orEmpty()
+            if (filter.untaggedUnstarred) emptyList() else shown[0].orEmpty()
         }
     // By relevance: one list, or its best three on top of the days; otherwise the days alone.
     val ranked = if (byRelevance) remember(visible, found) { rankedNotes(visible, found) } else visible
@@ -148,7 +148,9 @@ internal fun NotesScreen(
     val groupSearchDays = !query.isNullOrBlank() && order != com.govorun.echo.AppSettings.SEARCH_RANKED
     val days = remember(rest, filter.sort, groupSearchDays) { if (groupSearchDays) rest.groupBy { dayOf(it.placedAt(filter.sort)) } else emptyMap() }
     val selecting = selected.isNotEmpty() || selectMode
-    val chosen = notes.filter { it.id in selected }
+    val visibleIds = remember(visible) { visible.map { it.id } }
+    val selection = if (filter.untaggedUnstarred && selected.isNotEmpty()) selected.intersect(visibleIds) else selected
+    val chosen = notes.filter { it.id in selection }
     val canMerge = chosen.size >= 2 && chosen.all { it.state == NoteStore.STATE_DONE }
     val recording = recordingState is RecordingState.Recording || recordingState is RecordingState.Starting
     val recordingId = (recordingState as? RecordingState.Recording)?.noteId
@@ -201,8 +203,7 @@ internal fun NotesScreen(
             containerColor = MaterialTheme.colorScheme.background,
             topBar = {
                 CollapsingNotesHeader(header.state) {
-                val selectedNotes = notes.filter { it.id in selected }
-                NotesTopBar(selecting, selected.toList(), canMerge, filter.active, searching, archiveScope, actions, onTags = { tagging = true }, query = query.orEmpty(), found = ranked.size, visibleIds = visible.map { it.id }, favoriteScope = tab == NotesTab.Favorites, allSelectedFavorites = selected.isNotEmpty() && selectedNotes.size == selected.size && selectedNotes.all { it.pinned }) { onMenu() }
+                NotesTopBar(selecting, selection.toList(), canMerge, filter.active, searching, archiveScope, actions, onTags = { tagging = true }, query = query.orEmpty(), found = ranked.size, visibleIds = visibleIds, favoriteScope = tab == NotesTab.Favorites, allSelectedFavorites = selection.isNotEmpty() && chosen.size == selection.size && chosen.all { it.pinned }) { onMenu() }
                 if (!selecting && !searching) TagChips(rowTags, filter, searching, actions.tagStyles, actions.onFilter, actions.onTagOrder, { shelf = listOf(it) }) { shelf = emptyList() }
                 if (!selecting && filter.active) ActiveFilters(filter, actions.onFilter)
                 }
@@ -251,6 +252,7 @@ internal fun NotesScreen(
                         actions.allTags, actions.pinnedTags, actions.tagUse, lastUsed, actions.tagStyles, filter, actions.onFilter,
                         actions.onNewTag, actions.onTagStyle, actions.onPinTag, actions.onRenameTag, actions.onDeleteTag,
                         fromArchive = archiveScope,
+                        showUntaggedUnstarred = tab != NotesTab.Favorites,
                         // The notes of the chosen tags in this tab go to the archive, or back from it.
                         taggedCount = { tags -> notes.count { n -> n.tags.any { it in tags } } },
                         archiveCount = { tags -> notes.count { n -> n.archived == archiveScope && n.tags.any { it in tags } } },
@@ -259,7 +261,7 @@ internal fun NotesScreen(
                         chosen = held,
                     )
                 }
-                if (tagging) NoteTagsSheet(chosen, actions, { tag, add -> actions.onSetTag(selected.toList(), tag, add) }) { tagging = false }
+                if (tagging) NoteTagsSheet(chosen, actions, { tag, add -> actions.onSetTag(selection.toList(), tag, add) }) { tagging = false }
                 if (!selecting) {
                     NowPlayingBar(notes, playing, showsNowPlaying(playing, playingButtonShown) && !recording, actions.onCardClick, Modifier.align(Alignment.BottomStart))
                     // The note being recorded gets the same bar while its card is out of sight.

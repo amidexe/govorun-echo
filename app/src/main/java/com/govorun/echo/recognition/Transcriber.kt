@@ -3,6 +3,7 @@ package com.govorun.echo.recognition
 import android.util.Log
 import com.govorun.echo.notes.AudioArchive
 import com.govorun.echo.notes.ContinuousArchive
+import com.govorun.echo.notes.InterruptedRecording
 import com.govorun.echo.notes.archiveSlice
 import com.govorun.echo.notes.NoteStore
 import kotlinx.coroutines.channels.Channel
@@ -30,7 +31,7 @@ internal class Transcriber(
     private val onFinished: (String) -> Unit = {},
     private val busyGiveUpMs: Long = BUSY_GIVE_UP_MS,
     /** Before each second of sound goes to Govorun: a hot phone waits here, a warm one goes at the pace of speech. */
-    private val pace: suspend () -> Unit = {},
+    private val pace: suspend (Boolean) -> Unit = {},
 ) {
     /** Notes the owner postponed: their recognition stops at the next second of sound, or the next try. */
     private val postponed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -62,24 +63,38 @@ internal class Transcriber(
     }
 
     /** Recognizes `audio.pcm` as one file, retrying while Govorun is busy; false when it gave way to a recording and waits to go on. */
-    suspend fun recognizeNote(noteId: String): Boolean {
+    suspend fun recognizeNote(noteId: String, take: LiveTake? = null, fresh: Boolean = false): Boolean {
         val dir = File(notesRoot, noteId)
         val pcm = NoteStore.pcmFile(dir)
-        if (!pcm.exists()) {
-            // A note that was waiting for its audio when the app was stopped has nothing left to recognize.
-            NoteStore.updateMeta(dir) { if (optString("state") == NoteStore.STATE_RECOGNIZING) { put("state", NoteStore.STATE_FAILED); put("error", "import_failed") } }
-            return true
+        synchronized(NoteStore) {
+            if (!dir.isDirectory) return true
+            if (pcm.length() < 2L) {
+                // A stopped import or capture can leave metadata and an archived preview without raw audio.
+                NoteStore.updateMeta(dir) {
+                    if (optString("state") == NoteStore.STATE_RECOGNIZING) {
+                        put("state", NoteStore.STATE_FAILED)
+                        if (optString("stopReason") == InterruptedRecording.REASON) {
+                            put("error", com.govorun.echo.CAPTURE_ERROR_INTERRUPTED)
+                            put("durationMs", maxOf(optLong("durationMs"), NoteStore.audioParts(this).sumOf { it.ms }))
+                        } else put("error", "import_failed")
+                    }
+                }
+                return true
+            }
+            postponed -= noteId
+            NoteStore.updateMeta(dir) {
+                if (optString("state") != NoteStore.STATE_RECORDING) put("state", NoteStore.STATE_RECOGNIZING)
+                put("error", "")
+                remove("queued")
+            }
         }
-        postponed -= noteId
-        NoteStore.updateMeta(dir) {
-            if (optString("state") != NoteStore.STATE_RECORDING) put("state", NoteStore.STATE_RECOGNIZING)
-            put("error", "")
-            remove("queued")
-        }
-        onEvent("file_start:${pcm.length() * 1_000L / NoteStore.BYTES_PER_SECOND}")
+        val live = take?.takeIf { it.bytes == pcm.length() }
+        val workMs = NoteStore.durationMs(live?.missingBytes ?: pcm.length())
+        onEvent(if (live == null) "file_start:$workMs" else "file_gap:$workMs")
         val startedAt = System.nanoTime()
         try {
-            val result = recognizeWithRetry(dir, pcm) ?: return !yielding.remove(noteId)
+            val result = recognizeWithRetry(dir, pcm, live, fresh && workMs < com.govorun.echo.notes.NoteImport.QUICK_FILE_MS)
+                ?: return !yielding.remove(noteId)
             onEvent("file_done:${(System.nanoTime() - startedAt) / 1_000_000}:${result.text.length}")
             finishWithText(noteId, result.text, result.phrases.ifEmpty { null })
             return true
@@ -192,23 +207,28 @@ internal class Transcriber(
     private suspend fun recognizeWithRetry(
         dir: File,
         pcm: File,
+        live: LiveTake?,
+        shortCapture: Boolean,
     ): Outcome.Text? {
         var attempt = 0
         val waitingSince = System.nanoTime()
         // What a stopped app left as its last checkpoint becomes the note's text, and recognition goes on from there.
         promoteCheckpoint(dir)
         fun resumeAt() = runCatching { JSONObject(File(dir, "meta.json").readText()).optLong("resumeAtMs") }.getOrDefault(0L)
-        var feed = NoteFeed(dir, resumeAt())
+        var feed = NoteFeed(dir, resumeAt(), shortCapture)
         while (true) {
             if (dir.name in postponed) return fail(dir, ERROR_POSTPONED)
             if (dir.name in yielding) return giveWay(dir, feed)
-            when (val outcome = recognizer.recognize(pcm, feed)) {
+            val answer = if (live == null) recognizer.recognize(pcm, feed) else live.assemble { start, end ->
+                recognizer.recognize(pcm, GapFeed(feed, start until end))
+            }
+            when (val outcome = answer) {
                 is Outcome.Text -> return outcome
                 Outcome.Busy -> {
                     // Govorun took the engine back part-way (the owner's dictation, another app): what was heard stays, and the
                     // next try goes on from the last whole phrase instead of from the start of an hour-long file.
                     if (dir.isDirectory) keepHeard(dir, feed)
-                    feed = NoteFeed(dir, resumeAt())
+                    feed = NoteFeed(dir, resumeAt(), shortCapture)
                     // The recording is safe on disk. Govorun is usually busy with the owner's own dictation, which always goes
                     // first, so wait; but not for ever: after a long wait the note says so and offers "recognize" again.
                     if (attempt == 0) onEvent("busy")
@@ -218,7 +238,7 @@ internal class Transcriber(
                 }
                 Outcome.Unreachable -> {
                     if (dir.isDirectory) keepHeard(dir, feed)
-                    feed = NoteFeed(dir, resumeAt())
+                    feed = NoteFeed(dir, resumeAt(), shortCapture)
                     // Govorun died, cannot be started or does not answer (some phones stop it in the background): the sound is
                     // safe on the phone, so wait and try again; after a long wait the note says so and offers "recognize" again.
                     if (attempt == 0) onEvent("unreachable")
@@ -231,7 +251,7 @@ internal class Transcriber(
                 Outcome.ModelUnavailable -> return fail(dir, "model_unavailable")
                 is Outcome.Failed ->
                     return when (outcome.code) {
-                        ERROR_RECOGNITION_FAILED -> Outcome.Text("")
+                        ERROR_RECOGNITION_FAILED -> if (live == null) Outcome.Text("") else fail(dir, "failed_${outcome.code}")
                         FAILED_STOPPED ->
                             when {
                                 !dir.isDirectory -> null
@@ -244,6 +264,16 @@ internal class Transcriber(
         }
     }
 
+    /** A fragment must never overwrite the live preview or become a checkpoint for the whole note. */
+    private class GapFeed(
+        private val parent: RecognitionFeed,
+        override val byteRange: LongRange,
+    ) : RecognitionFeed {
+        override suspend fun beforeChunk() = parent.beforeChunk()
+        override fun fed(ms: Long, totalMs: Long) = Unit
+        override fun heard(text: String, phrases: List<NoteStore.Phrase>) = Unit
+    }
+
     /**
      * What a long recognition writes into its note as it goes: how far it got (recognizedMs of totalMs, a few times a minute) and
      * the text so far in live.txt, which the note shows until text.txt replaces it. So the list shows progress and words, not
@@ -252,6 +282,7 @@ internal class Transcriber(
     private inner class NoteFeed(
         private val dir: File,
         override val fromMs: Long,
+        private val shortCapture: Boolean,
     ) : RecognitionFeed {
         override val fileSpeechFilter = runCatching {
             JSONObject(File(dir, "meta.json").readText()).optBoolean("fileSpeechFilter", false)
@@ -259,6 +290,7 @@ internal class Transcriber(
         private var progressAt = 0L
         private var textAt = 0L
         private var checkpointAt = System.currentTimeMillis()
+        private var chunksSent = 0L
         private val earlierText = if (fromMs > 0) runCatching { File(dir, "text.txt").readText().trim() }.getOrDefault("") else ""
         private val earlierPhrases = if (fromMs > 0) NoteStore.readPhrases(dir) else emptyList()
 
@@ -269,7 +301,8 @@ internal class Transcriber(
         override suspend fun beforeChunk(): Boolean {
             // Postponed, or deleted meanwhile: Govorun gets no more of it.
             if (dir.name in postponed || dir.name in yielding || !dir.isDirectory) return false
-            pace()
+            // Battery Saver still rests between 30 s recognition passes on short, just-finished recordings.
+            pace(WorkGatePolicy.saverRest(shortCapture, chunksSent++))
             return dir.name !in postponed && dir.name !in yielding && dir.isDirectory
         }
 

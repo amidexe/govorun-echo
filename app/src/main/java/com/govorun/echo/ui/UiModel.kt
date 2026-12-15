@@ -6,6 +6,7 @@ import com.govorun.echo.R
 import com.govorun.echo.notes.NoteImport
 import com.govorun.echo.notes.NoteStore
 import com.govorun.echo.notes.WordForms
+import com.govorun.echo.recognition.RecognitionStatus
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -50,12 +51,20 @@ internal fun recognitionFraction(note: NoteStore.Entry): Float? {
 }
 
 @StringRes
-internal fun statusLabel(note: NoteStore.Entry): Int =
+internal fun statusLabel(note: NoteStore.Entry, gate: String? = RecognitionStatus.pausedReason.value): Int =
     when (note.state) {
         NoteStore.STATE_DONE -> if (note.mode == "merged") R.string.status_merged else if (note.mode == NoteImport.MODE) R.string.status_imported else R.string.status_done
         NoteStore.STATE_RECORDING -> if (com.govorun.echo.record.RecordingBus.pausedAt.value != null) R.string.status_paused else R.string.status_recording
-        NoteStore.STATE_RECOGNIZING -> if (note.error == "unreachable") R.string.status_waiting_unreachable else if (note.error == "busy") R.string.status_waiting_govorun else if (note.error == NoteImport.PREPARING) R.string.status_preparing else if (note.queued) R.string.status_queued else when (com.govorun.echo.recognition.RecognitionStatus.pausedReason.value) {
-            com.govorun.echo.recognition.RecognitionStatus.RECORDING -> R.string.status_held_recording
+        NoteStore.STATE_RECOGNIZING -> when {
+            note.error == "unreachable" -> R.string.status_waiting_unreachable
+            note.error == "busy" -> R.string.status_waiting_govorun
+            note.error == NoteImport.PREPARING -> R.string.status_preparing
+            note.queued -> R.string.status_queued
+            gate == RecognitionStatus.RECORDING -> R.string.status_held_recording
+            gate == RecognitionStatus.HOT -> R.string.status_held_hot
+            gate == RecognitionStatus.LOW_BATTERY -> R.string.status_held_charge
+            gate == RecognitionStatus.WARM -> R.string.status_slow_heat
+            gate == RecognitionStatus.SAVER -> R.string.status_slow_saver
             else -> R.string.status_recognizing
         }
         NoteStore.STATE_FAILED -> if (note.waitsForGovorun()) R.string.status_waiting else errorLabel(note.error)
@@ -311,17 +320,18 @@ internal data class NotesFilter(
     val tagColor: Int? = null,
     /** Notes without any tag; viewing and importance are independent. */
     val untagged: Boolean = false,
+    val untaggedUnstarred: Boolean = false,
     val unreadOnly: Boolean = false,
     val audio: AudioFilter = AudioFilter.All,
     val from: LocalDate? = null,
     val through: LocalDate? = null,
 ) {
-    val active: Boolean get() = status != StatusFilter.All || period != PeriodFilter.All || sort != SortBy.Created || tagColor != null || untagged || unreadOnly || audio != AudioFilter.All
+    val active: Boolean get() = status != StatusFilter.All || period != PeriodFilter.All || sort != SortBy.Created || tagColor != null || untagged || untaggedUnstarred || unreadOnly || audio != AudioFilter.All
 
-    /** Nothing is chosen in the tag row: no tag or colour. */
-    val noTag: Boolean get() = tag == null && tagColor == null
+    /** No named tag, colour or cleanup preset is selected. */
+    val noTag: Boolean get() = tag == null && tagColor == null && !untaggedUnstarred
 
-    fun withoutTags() = copy(tag = null, tagColor = null, untagged = false)
+    fun withoutTags() = copy(tag = null, tagColor = null, untagged = false, untaggedUnstarred = false)
 }
 
 /** Everything the list shows: section (all / today / archive), filter and search; newest first. */
@@ -340,7 +350,12 @@ internal fun visibleNotes(
 ): List<NoteStore.Entry> =
     notes
         .filter { note ->
-            val inTab = matchesCreatedPeriod(note.startedAtMs, filter, today)
+            val inPeriod = matchesCreatedPeriod(note.startedAtMs, filter, today)
+            val inTab = when (tab) {
+                NotesTab.Archive -> note.archived
+                NotesTab.Favorites -> note.pinned
+                NotesTab.All -> !note.archived || (!filter.untaggedUnstarred && (!query.isNullOrBlank() || filter.period != PeriodFilter.All))
+            }
             val inStatus =
                 when (filter.status) {
                     StatusFilter.All -> true
@@ -350,7 +365,10 @@ internal fun visibleNotes(
             val inTags =
                 (filter.tag == null || filter.tag in note.tags) && (!filter.untagged || note.tags.isEmpty()) &&
                     (filter.tagColor == null || note.tags.any { colorOf(it) == filter.tagColor })
-            (when (tab) { NotesTab.Archive -> note.archived; NotesTab.Favorites -> note.pinned; NotesTab.All -> !note.archived || !query.isNullOrBlank() || filter.period != PeriodFilter.All }) && inTab && inStatus && inTags && (!filter.unreadOnly || note.unseen == true) && matchesAudio(note, filter.audio) && (query.isNullOrBlank() || matchesQuery(note, query, today, statusText(note), found, anyWord, aliasOf))
+            val inCleanup = !filter.untaggedUnstarred ||
+                (note.tags.isEmpty() && !note.pinned && note.state != NoteStore.STATE_RECORDING && !note.archiving)
+            inTab && inPeriod && inStatus && inTags && inCleanup && (!filter.unreadOnly || note.unseen == true) &&
+                matchesAudio(note, filter.audio) && (query.isNullOrBlank() || matchesQuery(note, query, today, statusText(note), found, anyWord, aliasOf))
         }.let { shown ->
             // Saved recording length; typed-only notes follow, ordered by their text length.
             if (filter.sort == SortBy.Longest) shown.sortedWith(compareByDescending<NoteStore.Entry> { it.durationMs }.thenByDescending { it.text.length }) else shown.sortedByDescending { it.placedAt(filter.sort) }
@@ -383,27 +401,6 @@ internal fun tagCounts(
     val counts = visibleNotes(notes, tab, filter.withoutTags(), query, statusText = statusText, found = found, anyWord = anyWord, aliasOf = aliasOf).flatMap { it.tags }.groupingBy { it }.eachCount().toMutableMap()
     if (query.isNullOrBlank()) made.forEach { counts.putIfAbsent(it, 0) }
     return counts.toList().sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first })
-}
-
-/** Splits a note's phrases into paragraphs where the speaker paused or the text grows long. */
-internal fun paragraphsOf(
-    phrases: List<NoteStore.Phrase>,
-    gapMs: Long = 2_000L,
-    maxChars: Int = 450,
-): List<List<NoteStore.Phrase>> {
-    val result = mutableListOf<MutableList<NoteStore.Phrase>>()
-    var chars = 0
-    phrases.forEach { phrase ->
-        val last = result.lastOrNull()?.lastOrNull()
-        if (last == null || phrase.startMs - last.endMs >= gapMs || chars >= maxChars) {
-            result += mutableListOf(phrase)
-            chars = phrase.text.length
-        } else {
-            result.last() += phrase
-            chars += phrase.text.length
-        }
-    }
-    return result
 }
 
 /** Why the text does not appear while recording, in a few plain words; the final text still comes after the stop. */

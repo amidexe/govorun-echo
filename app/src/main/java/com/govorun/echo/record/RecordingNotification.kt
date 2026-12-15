@@ -6,7 +6,6 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import com.govorun.echo.CapturePurpose
 import com.govorun.echo.R
 import com.govorun.echo.AppEntry
@@ -68,8 +67,7 @@ internal object RecordingNotification {
             ): Notification.Action {
                 val pending = PendingIntent.getService(context, 0,
                     intent.setIdentifier(startedAtWall.toString()), PendingIntent.FLAG_IMMUTABLE)
-                return Notification.Action.Builder(null, context.getString(label), pending)
-                    .setAuthenticationRequired(false).build()
+                return Notification.Action.Builder(null, context.getString(label), pending).build()
             }
             if (pausedAt == null) {
                 // The clock counts only what was recorded: the pauses so far move its start.
@@ -80,24 +78,22 @@ internal object RecordingNotification {
                     .setContentText(context.getString(R.string.recording_paused_text, clock(RecordingBus.recordedMs(startedAtWall))))
                     .setShowWhen(false)
             }
-            // Keep the stop and cancel positions fixed when the middle action changes.
             builder.addAction(action(R.string.recording_stop, RecordingService.stopIntent(context)))
             when {
                 pausedAt != null && activeNote != null ->
                     builder.addAction(action(R.string.recording_keep, RecordingService.pauseIntent(context, false)))
                 silenceWarning && pausedAt == null -> {
                     builder.setContentTitle(context.getString(R.string.recording_silence_warning))
-                    val keep = Intent(context, RecordingService::class.java).setAction(RecordingService.ACTION_KEEP)
+                    val keep = Intent(context, RecordingService::class.java).setAction(RecordingIntents.ACTION_KEEP)
                     builder.addAction(action(R.string.recording_keep, keep))
                 }
                 activeNote != null ->
                     builder.addAction(action(R.string.recording_pause, RecordingService.pauseIntent(context, true)))
             }
             if (activeNote != null) {
-                val cancel = Intent(context, RecordingService::class.java).setAction(RecordingService.ACTION_CANCEL_RECORDING)
+                val cancel = Intent(context, RecordingService::class.java).setAction(RecordingIntents.ACTION_CANCEL_RECORDING)
                 builder.addAction(action(R.string.recording_cancel, cancel))
             }
-            requestPromotedOngoing(builder)
         }
         return builder.build()
     }
@@ -106,16 +102,6 @@ internal object RecordingNotification {
     private fun clock(ms: Long): String {
         val s = ms / 1_000
         return if (s >= 3_600) "%d:%02d:%02d".format(s / 3_600, s % 3_600 / 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
-    }
-
-    /** Android 16 QPR+ shows ongoing timers as a status-bar chip and on the lock screen. */
-    private fun requestPromotedOngoing(builder: Notification.Builder) {
-        if (Build.VERSION.SDK_INT < 36) return
-        runCatching {
-            Notification.Builder::class.java
-                .getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
-                .invoke(builder, true)
-        }
     }
 
     fun refresh(context: Context, notification: Notification) {

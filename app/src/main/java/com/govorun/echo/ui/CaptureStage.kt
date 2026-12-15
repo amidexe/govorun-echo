@@ -35,6 +35,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.adamglin.PhosphorIcons
 import com.adamglin.phosphoricons.Regular
@@ -64,6 +66,8 @@ internal fun CaptureStage(
     onOpen: (() -> Unit)? = null,
     fromLockedTile: Boolean = false,
     onRequestMicrophone: (() -> Unit)? = null,
+    onMinimize: (() -> Unit)? = null,
+    onContinue: (() -> Unit)? = null,
 ) {
     var dismissing by remember { mutableStateOf(false) }
     val closing = dismissing || closeRequested
@@ -160,17 +164,32 @@ internal fun CaptureStage(
                     horizontalAlignment = if (result == null) Alignment.CenterHorizontally else Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Surface(onClick = { dismissing = true }, enabled = revealed && !closing,
-                        shape = CircleShape, shadowElevation = 6.dp) {
-                        Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (resultFinished) {
-                                Icon(PhosphorIcons.Regular.X, null, Modifier.size(16.dp))
-                            } else {
-                                Icon(painterResource(R.drawable.ic_capture_minimize), null, Modifier.size(16.dp))
+                    if (onMinimize != null) {
+                        val collapseLabel = stringResource(R.string.capture_minimize_to_button)
+                        Surface(
+                            onClick = onMinimize,
+                            modifier = Modifier.size(48.dp).semantics { contentDescription = collapseLabel },
+                            enabled = revealed && !closing,
+                            shape = CircleShape,
+                            shadowElevation = 6.dp,
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Box(Modifier.size(12.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
                             }
-                            Text(stringResource(if (resultFinished) R.string.action_close else R.string.capture_minimize),
-                                style = MaterialTheme.typography.labelLarge)
+                        }
+                    } else {
+                        Surface(onClick = { dismissing = true }, enabled = revealed && !closing,
+                            shape = CircleShape, shadowElevation = 6.dp) {
+                            Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                if (resultFinished) {
+                                    Icon(PhosphorIcons.Regular.X, null, Modifier.size(16.dp))
+                                } else {
+                                    Icon(painterResource(R.drawable.ic_capture_minimize), null, Modifier.size(16.dp))
+                                }
+                                Text(stringResource(if (resultFinished) R.string.action_close else R.string.capture_minimize),
+                                    style = MaterialTheme.typography.labelLarge)
+                            }
                         }
                     }
                     AnimatedVisibility(result != null,
@@ -189,10 +208,14 @@ internal fun CaptureStage(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        val primaryAction = onRequestMicrophone ?: onOpen
+                        val primaryAction = onRequestMicrophone ?: onContinue ?: onOpen
                         val openAction = if (primaryAction == null) Modifier else Modifier.clickable(
                             enabled = revealed && !closing,
-                            onClickLabel = stringResource(if (onRequestMicrophone != null) R.string.action_allow else R.string.capture_open_note),
+                            onClickLabel = stringResource(when {
+                                onRequestMicrophone != null -> R.string.action_allow
+                                onContinue != null -> R.string.action_continue_recording
+                                else -> R.string.capture_open_note
+                            }),
                             onClick = primaryAction,
                         )
                         Row(
@@ -201,7 +224,11 @@ internal fun CaptureStage(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Icon(if (onOpen != null) PhosphorIcons.Regular.ArrowsOut else PhosphorIcons.Regular.Microphone,
+                            Icon(when {
+                                onContinue != null -> PhosphorIcons.Regular.Microphone
+                                onOpen != null -> PhosphorIcons.Regular.ArrowsOut
+                                else -> PhosphorIcons.Regular.Microphone
+                            },
                                 null, Modifier.size(22.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(label, style = MaterialTheme.typography.titleLarge)

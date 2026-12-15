@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import com.govorun.echo.notes.NoteStore
 import com.govorun.echo.notes.SearchWords
 import com.govorun.echo.notes.WordForms
+import com.govorun.echo.notes.paragraphsOf
 import com.govorun.echo.notes.wordRanges
 
 /**

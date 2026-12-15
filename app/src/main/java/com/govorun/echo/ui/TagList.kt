@@ -222,6 +222,7 @@ internal fun ShelfLine(
     onClick: () -> Unit,
     role: Role? = null,
     onLongClick: (() -> Unit)? = null,
+    labelLines: Int = 1,
     trailing: @Composable RowScope.() -> Unit,
 ) {
     Row(
@@ -237,7 +238,7 @@ internal fun ShelfLine(
     ) {
         // Chosen, the dot turns into the round tick of a chosen note (as a letter turns into a tick in Gmail), so names stay put.
         if (checked == true) com.product.ui.ChoiceMark(true) else TagDot(color)
-        TagName(tag, query, Modifier.weight(1f))
+        TagName(tag, query, Modifier.weight(1f).padding(vertical = if (labelLines > 1) 6.dp else 0.dp), labelLines)
         trailing()
     }
 }
@@ -291,6 +292,7 @@ private fun TagName(
     tag: String,
     query: String,
     modifier: Modifier,
+    maxLines: Int,
 ) {
     // The lit part is placed by the search form of the name, which keeps its length for nearly every name; one that does not stays plain.
     val hit = if (query.isBlank()) null else tagHit(tag, query)?.takeIf { it.length > 0 && searchForm(tag).length == tag.length }
@@ -304,5 +306,5 @@ private fun TagName(
                 append(tag.substring(hit.start + hit.length))
             }
         }
-    Text(text, style = MaterialTheme.typography.bodyLarge, modifier = modifier, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(text, style = MaterialTheme.typography.bodyLarge, modifier = modifier, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
 }

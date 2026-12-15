@@ -37,7 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.adamglin.PhosphorIcons
 import com.adamglin.phosphoricons.Regular
 import com.adamglin.phosphoricons.regular.Pause
-import com.adamglin.phosphoricons.regular.Play
+import com.adamglin.phosphoricons.regular.Microphone
 import com.govorun.echo.R
 import com.govorun.echo.formatDuration
 import com.govorun.echo.notes.NoteStore
@@ -86,7 +86,7 @@ internal fun RecordingBar(
                 ) {
                     Box(Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
                         Icon(
-                            if (paused == null) PhosphorIcons.Regular.Pause else PhosphorIcons.Regular.Play,
+                            if (paused == null) PhosphorIcons.Regular.Pause else PhosphorIcons.Regular.Microphone,
                             contentDescription = stringResource(if (paused == null) R.string.action_pause else R.string.action_continue_recording),
                             tint = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.size(20.dp),

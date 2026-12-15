@@ -80,10 +80,21 @@ internal fun NoteTextCard(
     val listening = player?.noteId == note.id
     LaunchedEffect(playing) { if (playing) follow = true }
     val readingStyle = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp)
+    val attachments = rememberCaptureAttachments(note)
+    val recording = note.state == NoteStore.STATE_RECORDING
+    val showTimedText = wordsRead && note.text.isNotBlank() && note.phrases.isNotEmpty() && note.audio.isNotEmpty()
+    val (inlineAttachments, trailingAttachments) = when {
+        !showTimedText -> emptyList<com.govorun.echo.notes.CaptureAttachment>() to attachments
+        recording -> {
+            val savedDuration = maxOf(note.durationMs, note.audio.sumOf { it.ms })
+            attachments.partition { it.positionMs < savedDuration }
+        }
+        else -> attachments to emptyList()
+    }
     var naming by remember(note.id) { mutableStateOf(false) }
     // Text still arriving: stay at its end, so what is being said now is in view; not while the
     // note is being named at the top.
-    LaunchedEffect(note.text, note.isInProgress(), naming, listening) {
+    LaunchedEffect(note.text, note.isInProgress(), if (recording) attachments.size else 0, naming, listening) {
         if (note.isInProgress() && !naming && !listening) scroll.animateScrollTo(scroll.maxValue)
     }
     // The card runs to the bottom edge of the screen, behind the record button; the text keeps
@@ -126,7 +137,7 @@ internal fun NoteTextCard(
                     Text(
                         stringResource(
                             if (note.mode == NoteText.MODE) R.string.text_empty
-                            else statusLabel(note).also { gate }
+                            else statusLabel(note, gate)
                         ),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -146,10 +157,10 @@ internal fun NoteTextCard(
                 // Its word times are still being read (a moment): no plain text first, so it does
                 // not jump into paragraphs.
                 !wordsRead -> Unit
-                note.phrases.isNotEmpty() && note.audio.isNotEmpty() -> {
+                showTimedText -> {
                     // The text is selected and copied as anywhere else (hold a word, stretch the
                     // handles) and fixed from there; a tap plays a word.
-                    ReadingText(note, player, actions, readingStyle, find, follow) { follow = true }
+                    ReadingText(note, player, actions, readingStyle, find, follow, inlineAttachments) { follow = true }
                     // A note being continued: what is said now follows the saved paragraphs until
                     // it is saved too.
                     if (note.state == NoteStore.STATE_RECORDING && note.live.isNotBlank()) {
@@ -159,14 +170,21 @@ internal fun NoteTextCard(
                             style = readingStyle,
                         )
                     } else {
+                        val hint = if (note.state == NoteStore.STATE_RECOGNIZING) {
+                            val gate by com.govorun.echo.recognition.RecognitionStatus.pausedReason.collectAsState()
+                            statusLabel(note, gate).takeUnless { it == R.string.status_recognizing }
+                        } else null
                         Text(
-                            stringResource(R.string.phrase_hint),
+                            stringResource(hint ?: R.string.phrase_hint),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
                 else -> ReadingText(note, player, actions, readingStyle, find)
+            }
+            if (recording || note.text.isBlank() || wordsRead) {
+                CaptureAttachmentBlocks(trailingAttachments, note, actions.onPlayFrom.takeUnless { recording }, editQuotes = textDraft)
             }
             GovorunProblem(note, actions)
             stopLabel(note)?.let {

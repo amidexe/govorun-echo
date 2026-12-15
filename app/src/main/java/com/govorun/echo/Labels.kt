@@ -2,6 +2,8 @@ package com.govorun.echo
 
 import androidx.annotation.StringRes
 
+internal const val CAPTURE_ERROR_INTERRUPTED = "recording_interrupted"
+
 /** Words and numbers every part of Echo shows the same way: a note's error in words, a length as «1:05» or «1:02:07». */
 @StringRes
 internal fun errorLabel(error: String): Int =
@@ -14,6 +16,7 @@ internal fun errorLabel(error: String): Int =
         "postponed" -> R.string.error_postponed
         "unreachable" -> R.string.error_unreachable
         "import_failed" -> R.string.error_import_failed
+        CAPTURE_ERROR_INTERRUPTED -> R.string.error_recording_interrupted
         "failed_5" -> R.string.error_failed_5
         "failed_-5" -> R.string.error_file_filter_unsupported
         else -> R.string.error_unknown

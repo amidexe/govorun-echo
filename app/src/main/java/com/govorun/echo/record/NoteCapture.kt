@@ -8,7 +8,6 @@ import android.util.Log
 import java.io.File
 import java.util.concurrent.Executor
 import com.govorun.echo.audio.LivePeaks
-import com.govorun.echo.audio.RumbleFilter
 import com.govorun.echo.notes.AudioPeaks
 import com.govorun.echo.notes.ContinuousArchive
 import com.govorun.echo.notes.NoteStore
@@ -23,10 +22,11 @@ internal class NoteCapture(
     private val environment: () -> Environment,
     private val idleMs: () -> Long,
     private val feed: (ByteArray, Int) -> Unit,
+    private val onRecordedBytes: (Long, LivePeaks.Snapshot) -> Unit,
     /** Called with the type of the microphone in use whenever Android moves the recording to another one (a headset, say). */
     private val onRoute: (Int) -> Unit = {},
-    /** Opens the microphone again after it was lost (the audio server restarted, a headset came and went); null when it cannot be opened. */
-    private val reopen: () -> AudioRecord? = { null },
+    /** Opens the microphone again after a pause or a lost route, null if unavailable or cancelled. */
+    private val reopen: (() -> Boolean) -> AudioRecord? = { null },
     /** A device preference is only a request: never save a buffer from an unexpected input. */
     private val acceptsInput: (AudioRecord) -> Boolean = { true },
     private val onMicRecovered: () -> Unit = {},
@@ -36,6 +36,9 @@ internal class NoteCapture(
     private val onSilenced: (Boolean) -> Unit = {},
     /** While true the sound is read and dropped: the note pauses (the person dictates to Govorun meanwhile). */
     private val paused: () -> Boolean = { false },
+    private val manualPause: CapturePause = CapturePause(),
+    private val onManualPause: (Boolean) -> Unit = {},
+    private val onResumeFailed: () -> Unit = {},
 ) {
     data class Environment(
         val batteryPercent: Int,
@@ -52,7 +55,7 @@ internal class NoteCapture(
         val pausedMs: Long = 0L,
     )
 
-    private var record: AudioRecord = initialRecord
+    @Volatile private var record: AudioRecord? = initialRecord
 
     @Volatile private var silenced = false
 
@@ -63,13 +66,13 @@ internal class NoteCapture(
         var deadMs = 0L
         var reason = RecordingService.STOP_USER
         val callback = silenceCallback()
-        val meterFilter = RumbleFilter(NoteStore.SAMPLE_RATE)
         val recordedPeaks = LivePeaks()
         val startedElapsed = SystemClock.elapsedRealtime()
         var lastCheck = startedElapsed
         var lastRoute = -1
         val routing =
             AudioRecord.OnRoutingChangedListener { router ->
+                if (router !== record) return@OnRoutingChangedListener
                 val type = router.routedDevice?.type ?: -1
                 if (type != lastRoute) {
                     lastRoute = type
@@ -77,17 +80,21 @@ internal class NoteCapture(
                 }
             }
         val handler = android.os.Handler(android.os.Looper.getMainLooper())
-        fun attach() {
-            record.registerAudioRecordingCallback(callbackExecutor, callback)
-            record.addOnRoutingChangedListener(routing, handler)
+        fun attach(input: AudioRecord) {
+            record = input
+            input.registerAudioRecordingCallback(callbackExecutor, callback)
+            input.addOnRoutingChangedListener(routing, handler)
         }
 
-        fun detach() {
-            runCatching { record.removeOnRoutingChangedListener(routing) }
-            runCatching { record.unregisterAudioRecordingCallback(callback) }
+        fun releaseInput() {
+            val input = record ?: return
+            record = null
+            runCatching { input.removeOnRoutingChangedListener(routing) }
+            runCatching { input.unregisterAudioRecordingCallback(callback) }
+            release(input)
         }
-        attach()
         try {
+            attach(initialRecord)
             NoteStore.pcmFile(dir).outputStream().buffered().use { out ->
                 val buffer = ByteArray(BUFFER_BYTES)
 
@@ -100,12 +107,12 @@ internal class NoteCapture(
                     archive?.feed(pcm, read)
                     out.write(pcm, 0, read)
                     bytes += read
-                    val level = levelOf(pcm, read, meterFilter, recordedPeaks)
-                    RecordingBus.level.value = level
+                    val level = recordedPeaks.feed(pcm, read)
+                    onRecordedBytes(bytes, recordedPeaks.snapshot())
                     feed(pcm, read)
                     val chunkMs = read / 2 * 1_000L / NoteStore.SAMPLE_RATE
                     // Android gives the app digital silence (all zeros) while another app holds the microphone; some do not announce it.
-                    deadMs = if (level == 0f) deadMs + chunkMs else 0L
+                    deadMs = if (level == 0) deadMs + chunkMs else 0L
                     if (silenced || deadMs >= DEAD_AFTER_MS) silencedMs += chunkMs
                 }
 
@@ -116,6 +123,7 @@ internal class NoteCapture(
                 val holdBytes = NoteStore.BYTES_PER_SECOND * HOLD_MS / 1_000
                 val fadeBytes = NoteStore.BYTES_PER_SECOND * FADE_MS / 1_000
                 var fadeInNext = false
+                var pausedFrom: Long? = null
                 fun flushHeld() {
                     while (held.isNotEmpty()) held.removeFirst().let { take(it, it.size) }
                     heldBytes = 0
@@ -133,13 +141,50 @@ internal class NoteCapture(
                     if (now - lastCheck >= CHECK_INTERVAL_MS) {
                         lastCheck = now
                         val env = environment()
-                        StopPolicy.reason(mode(), idleMs(), env.batteryPercent, env.charging, env.freeBytes, env.silenceLimitMs)?.let {
+                        val silence = if (manualPause.paused) 0L else idleMs()
+                        StopPolicy.reason(mode(), silence, env.batteryPercent, env.charging, env.freeBytes, env.silenceLimitMs)?.let {
                             reason = it
                             break
                         }
                     }
-                    val read = record.read(buffer, 0, buffer.size)
-                    val raw = if (read > 0 && !acceptsInput(record)) AudioRecord.ERROR_DEAD_OBJECT else read
+                    if (manualPause.paused) {
+                        if (pausedFrom == null) {
+                            pausedFrom = now
+                            releaseInput()
+                            flushHeld()
+                            out.flush()
+                            silenced = false
+                            onManualPause(true)
+                        }
+                        val waitMs = minOf(CHECK_INTERVAL_MS - (now - lastCheck), capMs() - (now - startedElapsed))
+                        if (!manualPause.awaitResume(waitMs) { stopRequested() != null }) continue
+                        val opened = try {
+                            reopen { stopRequested() != null }
+                        } catch (error: Exception) {
+                            Log.w(TAG, "event=mic_reopen_failed type=${error.javaClass.simpleName}")
+                            null
+                        }
+                        if (opened == null || stopRequested() != null ||
+                            runCatching { opened.activeRecordingConfiguration?.isClientSilenced == true }.getOrDefault(true)
+                        ) {
+                            opened?.let(::release)
+                            manualPause.resumeFinished(false)
+                            if (stopRequested() == null) onResumeFailed()
+                            continue
+                        }
+                        attach(opened)
+                        pausedMs += SystemClock.elapsedRealtime() - checkNotNull(pausedFrom)
+                        pausedFrom = null
+                        deadMs = 0L
+                        fadeInNext = true
+                        manualPause.resumeFinished(true)
+                        onManualPause(false)
+                        continue
+                    }
+                    val input = checkNotNull(record)
+                    val read = input.read(buffer, 0, buffer.size)
+                    if (manualPause.paused) continue
+                    val raw = if (read > 0 && !acceptsInput(input)) AudioRecord.ERROR_DEAD_OBJECT else read
                     if (raw > 0 && paused()) {
                         // Dictation into Govorun: the microphone keeps running, nothing of it goes into the note.
                         if (held.isNotEmpty()) {
@@ -152,7 +197,6 @@ internal class NoteCapture(
                             heldBytes = 0
                         }
                         pausedMs += raw * 1_000L / NoteStore.BYTES_PER_SECOND
-                        RecordingBus.level.value = 0f
                         fadeInNext = true
                         continue
                     }
@@ -171,41 +215,45 @@ internal class NoteCapture(
                         }
                     } else if (raw < 0) {
                         // The microphone was taken away (audio server restart, a headset): reopen it and go on in the same recording.
-                        detach()
-                        runCatching { record.stop() }
-                        runCatching { record.release() }
+                        releaseInput()
                         var again: AudioRecord? = null
                         repeat(REOPEN_TRIES) {
-                            if (again == null && stopRequested() == null) {
+                            if (again == null && stopRequested() == null && !manualPause.paused) {
                                 Thread.sleep(REOPEN_PAUSE_MS)
-                                again = reopen()
+                                again = reopen { stopRequested() != null || manualPause.paused }
                             }
+                        }
+                        if (manualPause.paused) {
+                            again?.let(::release)
+                            continue
                         }
                         val fresh = again
                         if (fresh == null) {
                             reason = if (stopRequested() != null) stopRequested()!! else RecordingService.STOP_READ_ERROR
-                            record = initialRecord
                             break
                         }
-                        record = fresh
-                        attach()
+                        attach(fresh)
                         deadMs = 0L
                         onMicRecovered()
                     }
                 }
+                pausedFrom?.let { pausedMs += SystemClock.elapsedRealtime() - it }
                 flushHeld()
             }
         } catch (error: Exception) {
             Log.e(TAG, "event=capture_failed", error)
             reason = RecordingService.STOP_IO_ERROR
         } finally {
-            detach()
-            runCatching { record.stop() }
-            runCatching { record.release() }
+            releaseInput()
         }
         // A cancelled recording leaves no bars: a continued note keeps its own as they were.
         if (reason != RecordingService.STOP_CANCEL) savePeaks(recordedPeaks.bytes())
         return Result(bytes, reason, silencedMs, pausedMs)
+    }
+
+    private fun release(input: AudioRecord) {
+        runCatching { input.stop() }
+        runCatching { input.release() }
     }
 
     /** A linear fade over the first [length] bytes of 16-bit sound: down to silence ([out]) or up from it. */
@@ -240,8 +288,9 @@ internal class NoteCapture(
     private fun silenceCallback() =
         object : AudioManager.AudioRecordingCallback() {
             override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>) {
-                val mine = configs.firstOrNull { it.clientAudioSessionId == record.audioSessionId }
-                val now = mine?.isClientSilenced == true
+                val input = record ?: return
+                val mine = configs.firstOrNull { it.clientAudioSessionId == input.audioSessionId } ?: return
+                val now = mine.isClientSilenced
                 if (now != silenced) {
                     silenced = now
                     onSilenced(now)
@@ -263,24 +312,4 @@ internal class NoteCapture(
         const val REOPEN_TRIES = 20
         const val REOPEN_PAUSE_MS = 500L
     }
-}
-
-/** Loudness of a 16-bit PCM buffer on the same 0..1 scale as the player's bars, so the live tape and the played one match. */
-internal fun levelOf(
-    buffer: ByteArray,
-    length: Int,
-    filter: RumbleFilter,
-    /** Gets every filtered sample too, so the note's waveform is measured in the same pass. */
-    peaks: LivePeaks? = null,
-): Float {
-    var peak = 0
-    var i = 0
-    while (i + 1 < length) {
-        val sample = (buffer[i].toInt() and 0xFF) or (buffer[i + 1].toInt() shl 8)
-        val amplitude = kotlin.math.abs(filter.process(sample.toShort().toFloat())).toInt()
-        peak = maxOf(peak, amplitude)
-        peaks?.add(amplitude)
-        i += 2
-    }
-    return LivePeaks.scale(peak) / 255f
 }

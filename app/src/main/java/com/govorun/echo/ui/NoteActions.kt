@@ -91,6 +91,7 @@ internal fun MainActivity.createNotesActions(
                             this@createNotesActions,
                             RecordingService.MODE_LONG,
                             tag = filter.tag,
+                            afterPause = RecordingBus.pausedNote(),
                         )
                     )
                 } else {

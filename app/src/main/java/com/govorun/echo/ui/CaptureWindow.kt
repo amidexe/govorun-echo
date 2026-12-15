@@ -32,6 +32,10 @@ internal fun Window.prepareCaptureInsets() {
 internal fun Activity.prepareCaptureTransition() {
     window.prepareCaptureInsets()
     if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
+    skipActivityAnimations()
+}
+
+internal fun Activity.skipActivityAnimations() {
     if (Build.VERSION.SDK_INT >= 34) {
         overrideActivityTransition(Activity.OVERRIDE_TRANSITION_OPEN, 0, 0)
         overrideActivityTransition(Activity.OVERRIDE_TRANSITION_CLOSE, 0, 0)

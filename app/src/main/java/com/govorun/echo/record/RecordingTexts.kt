@@ -36,7 +36,10 @@ internal object RecordingTexts {
         return when (parts[0]) {
             "busy" -> context.getString(R.string.journal_govorun_busy)
             "unreachable" -> context.getString(R.string.journal_govorun_unreachable)
-            "file_start" -> context.getString(R.string.journal_file_start, span(context, parts.getOrNull(1)?.toLongOrNull() ?: 0L))
+            "file_start", "file_gap" -> context.getString(
+                if (parts[0] == "file_gap") R.string.journal_file_gap else R.string.journal_file_start,
+                span(context, parts.getOrNull(1)?.toLongOrNull() ?: 0L),
+            )
             "file_done" -> context.getString(R.string.journal_file_done, span(context, parts.getOrNull(1)?.toLongOrNull() ?: 0L), parts.getOrNull(2)?.toIntOrNull() ?: 0)
             "live_done" -> context.getString(R.string.journal_live_done, parts.getOrNull(1)?.toIntOrNull() ?: 0)
             else -> null

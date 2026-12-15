@@ -39,3 +39,21 @@ export function asPlainText(n, key, original, date = '') {
   const text = isMarkdown(n, key, original) ? plainMarkdown(l.text || '') : l.text
   return [date, title, about, text].filter(Boolean).join('\n\n')
 }
+
+export function selectionLayers(notes, original) {
+  const common = commonLayers(notes, original)
+  if (!notes.some((note) => note.layers?.some((layer) => layer.key === 'fair' && layer.text?.trim()))) return common
+  return [{ key: 'transcript-and-text', name: 'Расшифровка и текст' }, ...common]
+}
+
+export function selectionText(note, key, original, date, plain = false) {
+  const format = plain ? asPlainText : asText
+  if (key !== 'transcript-and-text') return format(note, key, original, date)
+  const source = format(note, 'original', original, date)
+  const transcript = layerOf(note, 'original', original).text.trim()
+  const fair = note.layers?.find((layer) => layer.key === 'fair')?.text?.trim()
+  if (!fair || fair === transcript) return source
+  const continuation = fair.slice(transcript.length)
+  const text = transcript && fair.startsWith(transcript) && /^\s/.test(continuation) ? continuation.trimStart() : fair
+  return [source, plain ? plainMarkdown(text) : text].filter(Boolean).join('\n\n')
+}

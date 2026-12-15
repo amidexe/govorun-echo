@@ -14,6 +14,7 @@ class EchoApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         com.govorun.echo.record.TilePresentation.show = TileCaptureDialog::show
+        com.govorun.echo.record.TilePresentation.showPill = TileCaptureDialog::showPill
         NetworkPolicy.initialize(this)
         Smart.initialize(this)
         ComputerSession.attach(this)
