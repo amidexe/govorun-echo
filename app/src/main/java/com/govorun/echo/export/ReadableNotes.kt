@@ -57,7 +57,9 @@ internal object ReadableNotes {
             } else file.readText().lineSequence().joinToString("\n") { line -> if (line.isEmpty()) ">" else "> $line" }
             attachment.positionMs to block
         } else emptyList()
-        val body = if (options.markdown) NoteMarkdown.of(meta, text.trim(), sounds.map { it.name }, dir.name, attachments) else text.trim()
+        val body = if (options.markdown) {
+            NoteMarkdown.of(meta, text.trim(), sounds.map { it.name }, dir.name, attachments, DialogueMarkdown.read(dir, meta))
+        } else text.trim()
         val document = if (options.markdown) Document("$base.md", "text/markdown", body.toByteArray())
                        else Document("$base.txt", "text/plain", body.toByteArray())
         return sounds + images + document

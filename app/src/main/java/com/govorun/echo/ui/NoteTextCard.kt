@@ -54,6 +54,7 @@ internal fun NoteTextCard(
     textDraft: Boolean,
     find: FindInNote?,
     fairState: FairState,
+    speakers: SpeakerPane? = null,
     /** «Расшифровка · Чистовик» at the top of the card, when the note has a fair copy. */
     tabs:
         (@Composable
@@ -126,6 +127,7 @@ internal fun NoteTextCard(
                     resting = gate == com.govorun.echo.recognition.RecognitionStatus.RECORDING,
                 )
             }
+            speakers?.progress?.invoke()
             NoteTextHeader(note, actions, onEditing = { naming = it })
             when {
                 // Only a new typed/shared draft is authored here. Kept originals stay read-only,
@@ -160,7 +162,7 @@ internal fun NoteTextCard(
                 showTimedText -> {
                     // The text is selected and copied as anywhere else (hold a word, stretch the
                     // handles) and fixed from there; a tap plays a word.
-                    ReadingText(note, player, actions, readingStyle, find, follow, inlineAttachments) { follow = true }
+                    ReadingText(note, player, actions, readingStyle, find, follow, inlineAttachments, speakers) { follow = true }
                     // A note being continued: what is said now follows the saved paragraphs until
                     // it is saved too.
                     if (note.state == NoteStore.STATE_RECORDING && note.live.isNotBlank()) {

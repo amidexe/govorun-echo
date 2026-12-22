@@ -138,6 +138,19 @@ mark { background: var(--hit); color: inherit; border-radius: 3px; }
 .layers button.on { color: var(--accent); border-bottom-color: var(--accent); font-weight: 500; }
 .layers.small { border: none; font-weight: 400; }
 .layers.small button { padding: 2px 8px; font-size: 13px; }
+.reader .turn { margin-bottom: 6px; }
+.voice {
+  display: inline-block;
+  vertical-align: 0.06em;
+  min-width: 1.55em;
+  padding: 0 .28em;
+  text-align: center;
+  font-size: .82em;
+  line-height: 1.55;
+  background: var(--accent-soft);
+  border-radius: 1em;
+}
+.voice.unknown { background: transparent; box-shadow: inset 0 0 0 1px var(--outline); }
 .reader h2 { font-size: 18px; margin: 4px 0 10px; }
 .reader p { white-space: pre-wrap; margin: 0 0 12px; line-height: 1.6; }
 .markdown { line-height: 1.6; overflow-wrap: anywhere; }

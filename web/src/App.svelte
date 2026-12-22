@@ -15,7 +15,7 @@
   import { apply } from './notes.js'
   import { inSection, newest } from './library.js'
   import { plainMarkdown } from './markdown.js'
-  import { layersOf as contentLayers, layerOf as contentLayer, searchText, selectionLayers, selectionText, metadataOf, asText as contentText, asPlainText, isMarkdown } from './note-content.js'
+  import { layersOf as contentLayers, layerOf as contentLayer, searchText, transcriptText, selectionLayers, selectionText, metadataOf, asText as contentText, asPlainText, isMarkdown } from './note-content.js'
 
   // Someone pointed a phone's own camera at the code: the page that opens there only says where to scan it.
   const scannedByCamera = location.pathname.endsWith('/p') && location.hash.startsWith('#2.')
@@ -304,7 +304,7 @@
     readerDismissed = false
     view = 'original'
     const note = notes.find((n) => n.id === id)
-    if (note && words.length && !words.every((w) => fold(note.text || '').includes(w))) {
+    if (note && words.length && !words.every((w) => fold(transcriptText(note) || '').includes(w))) {
       view = layersOf(note).find((l) => words.every((w) => fold([l.title, l.about, l.text].filter(Boolean).join(' ')).includes(w)))?.key || 'original'
     }
     const next = new Set(fresh)

@@ -1,3 +1,4 @@
+import { dialogueText } from './dialogue.js'
 export function layersOf(n, original = 'Расшифровка') {
   const keys = new Set(['original'])
   const saved = (n.layers ?? []).filter((l) => {
@@ -15,7 +16,8 @@ export const layerOf = (n, key, original) => layersOf(n, original).find((l) => l
 const savedTitle = (n) => n.title || (n.layers ?? []).find((l) => l.title)?.title || ''
 export const titleOf = (n) => savedTitle(n)
 export const previewOf = (n) => n.about || (n.layers ?? []).find((l) => l.key === 'brief' && l.about)?.about || (n.layers ?? []).find((l) => l.about)?.about || n.text || ''
-export const searchText = (n) => [n.title, n.about, n.text, ...(n.layers ?? []).flatMap((l) => [l.title, l.about, l.text])].filter(Boolean).join(' ')
+export const transcriptText = (n) => dialogueText(n, false) ?? n.text
+export const searchText = (n) => [n.title, n.about, transcriptText(n), ...(n.layers ?? []).flatMap((l) => [l.title, l.about, l.text])].filter(Boolean).join(' ')
 export const commonLayers = (notes, original) => notes.length ? layersOf(notes[0], original).filter((l) => notes.every((n) => layersOf(n, original).some((x) => x.key === l.key))) : []
 export function metadataOf(n, key, original) {
   const l = layerOf(n, key, original)
@@ -26,7 +28,8 @@ export function asText(n, key, original, date = '') {
   const l = layerOf(n, key, original)
   const { title, about } = metadataOf(n, key, original)
   // A display-only first-phrase title must not duplicate the source in copy/download.
-  return [date, title, about, l.text].filter(Boolean).join('\n\n')
+  const body = l.key === 'original' ? dialogueText(n, true) ?? l.text : l.text
+  return [date, title, about, body].filter(Boolean).join('\n\n')
 }
 import { plainMarkdown } from './markdown.js'
 
@@ -36,7 +39,7 @@ export const isMarkdown = (n, key, original) => layerOf(n, key, original).key !=
 export function asPlainText(n, key, original, date = '') {
   const l = layerOf(n, key, original)
   const { title, about } = metadataOf(n, key, original)
-  const text = isMarkdown(n, key, original) ? plainMarkdown(l.text || '') : l.text
+  const text = isMarkdown(n, key, original) ? plainMarkdown(l.text || '') : transcriptText(n)
   return [date, title, about, text].filter(Boolean).join('\n\n')
 }
 

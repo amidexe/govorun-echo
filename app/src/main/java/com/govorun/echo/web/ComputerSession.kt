@@ -190,7 +190,7 @@ internal object ComputerSession {
             transfer.value = Transfer(link.id)
             val names = mapOf("original" to context.getString(R.string.fair_tab_transcript), "typed" to context.getString(R.string.fair_tab_fair), "fair" to context.getString(R.string.fair_tab_fair), "brief" to context.getString(R.string.itogi_title))
             fun allowed() = NoteStore.list(context).filter(link.selection::includes)
-            val outbox = ComputerOutbox(allowed(), device, names, checkpoint = link.checkpoint)
+            val outbox = ComputerOutbox(allowed(), device, names, checkpoint = link.checkpoint, root = NoteStore.root(context))
             while (current().link?.id == link.id) {
                 currentCoroutineContext().ensureActive()
                 outbox.reconcile(allowed())

@@ -44,6 +44,7 @@ internal fun NoteMenu(
     onCopy: (() -> Unit)? = null,
     copyAvailable: Boolean = note.text.isNotBlank(),
     onItogi: (() -> Unit)? = null,
+    speakers: ProductMenuAction? = null,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -80,6 +81,7 @@ internal fun NoteMenu(
         if (onItogi != null) {
             add(menuAction(PhosphorIcons.Regular.Sparkle, if (note.itogi != null) R.string.itogi_title else R.string.itogi_go, onClick = act(onItogi)))
         }
+        if (speakers != null) add(speakers)
         if (onFragment != null) {
             add(menuAction(PhosphorIcons.Regular.Scissors, R.string.fragment_title, onClick = act(onFragment)))
         }

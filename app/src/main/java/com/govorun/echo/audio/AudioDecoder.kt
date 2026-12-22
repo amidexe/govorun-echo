@@ -166,6 +166,7 @@ internal object AudioDecoder {
             index: Int,
             frames: List<MediaCodec.BufferInfo>,
         ) {
+            if (failed) return
             try {
                 val buffer = codec.getOutputBuffer(index)
                 if (buffer != null) {
@@ -189,8 +190,14 @@ internal object AudioDecoder {
             codec: MediaCodec,
             format: MediaFormat,
         ) {
-            converter.flush()
-            converter = Converter(format.optInt(MediaFormat.KEY_SAMPLE_RATE, Pcm.SAMPLE_RATE), format.optInt(MediaFormat.KEY_CHANNEL_COUNT, 1), out, peaks)
+            if (failed) return
+            // Flushing writes to the same cancellable stream as regular output.
+            try {
+                converter.flush()
+                converter = Converter(format.optInt(MediaFormat.KEY_SAMPLE_RATE, Pcm.SAMPLE_RATE), format.optInt(MediaFormat.KEY_CHANNEL_COUNT, 1), out, peaks)
+            } catch (error: Exception) {
+                fail(error)
+            }
         }
 
         override fun onError(
@@ -199,7 +206,7 @@ internal object AudioDecoder {
         ) = fail(error)
 
         private fun fail(error: Exception) {
-            Log.w(TAG, "event=decode_failed", error)
+            if (error !is java.util.concurrent.CancellationException) Log.w(TAG, "event=decode_failed", error)
             failed = true
             done.countDown()
         }

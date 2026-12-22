@@ -395,6 +395,9 @@ object NoteStore {
         val itogi: NoteItogi? = null,
         val unseen: Boolean? = null,
         val hasAttachments: Boolean = false,
+        val hasSpeakerMarks: Boolean = false,
+        // A saved name or attribution can change without changing the words or digest.
+        val speakerRevision: Long = 0L,
     ) {
         /** Written to after it was made: by continuations kept with their places, or earlier ones known only by the last time. */
         val continued: Boolean get() = appends.isNotEmpty() || modifiedAtMs - startedAtMs > CONTINUED_AFTER_MS
@@ -474,6 +477,8 @@ object NoteStore {
                             appending = meta.has("appendFromMs"),
                             canSplit = NoteSplit.canSplit(meta),
                             hasAttachments = hasAttachments,
+                            hasSpeakerMarks = meta.has("speakerMarks"),
+                            speakerRevision = if (meta.has("speakerMarks")) meta.optLong("changedAtMs", stamp) else 0L,
                             parts = meta.optJSONArray("parts")?.let { a -> (0 until a.length()).map { a.getJSONObject(it).let { p -> Part(p.optLong("startedAtMs"), p.optLong("modifiedAtMs"), p.optString("text"), appendsOf(p.optJSONArray("appends"))) } } }.orEmpty(),
                             modifiedAtMs = meta.optLong("modifiedAtMs").takeIf { it > 0 } ?: meta.optLong("startedAtMs"),
                             text = if (meta.optString("mode") == NoteText.MODE) NoteText.read(dir, meta).trim() else textOf(dir, state, textFile, meta.optString("error") == com.govorun.echo.CAPTURE_ERROR_INTERRUPTED),
@@ -484,7 +489,7 @@ object NoteStore {
                             about = meta.optString("about"),
                             timed = File(dir, "segments.json").length() > 2,
                             recognizedMs = meta.optLong("recognizedMs"), totalMs = meta.optLong("totalMs"), queued = meta.optBoolean("queued"), preparedMs = meta.optLong("preparedMs"),
-                        ).let { it.copy(card = NoteCard.of(meta.optJSONObject("card"), it.text), brief = NoteBrief.of(meta.optJSONObject("brief"), it.text), fair = NoteFair.of(meta.optJSONObject("fair"), it.text), itogi = NoteItogi.of(meta.optJSONObject("itogi"), it.text)) }
+                        ).let { it.copy(card = NoteCard.of(meta.optJSONObject("card"), it.text), brief = NoteBrief.of(meta.optJSONObject("brief"), it.text), fair = NoteFair.of(meta.optJSONObject("fair"), it.text), itogi = NoteItogi.of(meta.optJSONObject("itogi"), it.text, meta.optJSONObject("speakerMarks"))) }
                     if (((state == STATE_DONE && !entry.archiving) || state == STATE_FAILED)) cache[dir.name] = Cached(stamp, entry)
                     entry
                 }.getOrNull()

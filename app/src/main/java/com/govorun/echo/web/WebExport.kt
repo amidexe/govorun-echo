@@ -8,7 +8,9 @@ import com.govorun.echo.notes.typedTitle
 import com.govorun.echo.notes.aboutLine
 import org.json.JSONArray
 import org.json.JSONObject
+import com.govorun.echo.export.DialogueMarkdown
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.math.BigInteger
@@ -70,6 +72,7 @@ internal object WebExport {
     fun noteJson(
         n: NoteStore.Entry,
         names: Map<String, String> = emptyMap(),
+        root: File? = null,
     ): JSONObject {
         val layers = WebLayers.of(n, names)
         return JSONObject()
@@ -87,8 +90,22 @@ internal object WebExport {
             .put("dur", n.durationMs)
             .put("archived", n.archived)
             .put("pinned", n.pinned)
-
+            .apply {
+                if (root != null && n.hasSpeakerMarks && n.text.length in 1..TEXT_CAP) {
+                    outline(File(root, n.id), n)?.let { put("turns", it) }
+                }
+            }
     }
+
+    // Only the selected, committed conversation needs word alignment. Never send
+    // audio, timing data, unused names, or the recognition cache to the browser.
+    private fun outline(dir: File, n: NoteStore.Entry): JSONArray? = runCatching {
+        val meta = JSONObject(File(dir, "meta.json").readText())
+        val dialogue = DialogueMarkdown.read(dir, meta) ?: return null
+        val rows = JSONArray()
+        DialogueMarkdown.render(dialogue, listOf(n.text), rows) ?: return null
+        rows.takeIf { it.length() > 0 && it.toString().length <= TEXT_CAP }
+    }.getOrNull()
 
     /**
      * A message carries at most this much JSON: a semester of lectures goes in parts of about a megabyte after gzip, far under the
@@ -128,8 +145,9 @@ internal object WebExport {
         device: String,
         names: Map<String, String> = emptyMap(),
         budget: Int = PART_BYTES,
+        root: File? = null,
     ): List<JSONObject> {
-        val pieces = parts(notes.sortedByDescending { it.startedAtMs }.map { noteJson(it, names) }, budget)
+        val pieces = parts(notes.sortedByDescending { it.startedAtMs }.map { noteJson(it, names, root) }, budget)
         return pieces.mapIndexed { i, piece ->
             JSONObject().put("v", 1).put("kind", "notes").put("part", i).put("parts", pieces.size).put("device", device)
                 .put("original", names["original"] ?: "Исходный").put("notes", JSONArray(piece))
@@ -142,14 +160,16 @@ internal object WebExport {
         gone: Collection<String>,
         names: Map<String, String> = emptyMap(),
         budget: Int = PART_BYTES,
+        root: File? = null,
     ): List<JSONObject> =
-        parts(changed.map { noteJson(it, names) }, budget).mapIndexed { i, piece ->
+        parts(changed.map { noteJson(it, names, root) }, budget).mapIndexed { i, piece ->
             JSONObject().put("v", 1).put("kind", "changes").put("notes", JSONArray(piece)).put("gone", JSONArray(if (i == 0) gone else emptyList()))
         }
 
     /** What a note looks like on the page, as one number: a different one means the page should get it again. */
     fun signature(n: NoteStore.Entry): Int =
         listOf(n.typedTitle().ifBlank { n.smartName() }, n.text, n.fair?.name, n.fair?.about, n.fair?.text, n.fair?.fresh, n.aboutLine(), n.itogi, n.brief, n.mode, n.tags, n.archived, n.pinned, n.durationMs, n.startedAtMs).hashCode()
+            .let { if (n.hasSpeakerMarks) 31 * it + n.speakerRevision.hashCode() else it }
 
     /** Against what the page was last sent: the notes it lacks or has in another form, and the ids it holds that are gone. */
     fun diff(

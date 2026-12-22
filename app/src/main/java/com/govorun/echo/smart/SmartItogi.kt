@@ -3,8 +3,12 @@ package com.govorun.echo.smart
 import android.content.Context
 import android.util.Log
 import com.govorun.echo.AppSettings
+import com.govorun.echo.notes.BriefVoices
 import com.govorun.echo.notes.NoteItogi
 import com.govorun.echo.notes.NoteStore
+import com.govorun.echo.speakers.BriefSource
+import com.govorun.echo.speakers.SpeakerMarks
+import java.io.File
 import org.json.JSONObject
 import java.io.IOException
 
@@ -65,12 +69,51 @@ internal object SmartItogi {
         val status = smart.status()
         if (status.state != GovorunSmart.READY) throw GovorunSmart.Refusal(status.state, 0)
         if (!status.capabilities.containsAll(setOf(GovorunSmart.TEXT_TASKS))) throw GovorunSmart.Refusal(GovorunSmart.UPDATE)
-        val answer = smart.taskPrice("note.brief", note.text.trim(), "digest")
-        learn(context, answer)
+        val (_, answer) = quote(context, smart, note)
         return Price(
             allowed = answer.optBoolean("allowed"),
             reason = answer.optString("reason").takeUnless { answer.isNull("reason") }.orEmpty(),
         )
+    }
+
+    private fun source(context: Context, note: NoteStore.Entry) =
+        if (note.hasSpeakerMarks) BriefSource.read(NoteStore.noteDir(context, note.id), note)
+        else BriefSource(note.text.trim())
+
+    // Price and submit exactly the same text. Added labels may not push a short
+    // note over a minimum or turn a previously valid long note into a refusal.
+    private suspend fun quote(context: Context, smart: GovorunSmart, note: NoteStore.Entry): Pair<BriefSource, JSONObject> {
+        val plain = BriefSource(note.text.trim())
+        val candidate = source(context, note)
+        suspend fun priceOf(input: BriefSource) =
+            smart.taskPrice("note.brief", input.text, "digest").also { learn(context, it) }
+        bounds(context)
+        return selectInput(plain, candidate, shortest, longest, ::priceOf)
+    }
+
+    internal suspend fun selectInput(
+        plain: BriefSource, candidate: BriefSource, min: Int = 0, max: Int = 0,
+        price: suspend (BriefSource) -> JSONObject,
+    ): Pair<BriefSource, JSONObject> {
+        if (candidate.roles == null) return plain to price(plain)
+        val chars = candidate.text.codePointCount(0, candidate.text.length)
+        if (min > 0 && plain.text.codePointCount(0, plain.text.length) < min || max > 0 && chars > max)
+            return plain to price(plain)
+        // The usual case needs just one local size check, even for an hour-long note.
+        val limits = if (min > 0 && max > 0) null else price(plain)
+        if (limits != null && (!limits.optBoolean("allowed", true) ||
+                limits.optInt("maxChars").let { it > 0 && chars > it })) return plain to limits
+        val offered = price(candidate)
+        return if (!offered.optBoolean("allowed", true) && offered.optString("reason") == GovorunSmart.TOO_LONG)
+            plain to (limits ?: price(plain)) else candidate to offered
+    }
+
+    internal fun heldSource(
+        noteId: String, rawText: String, source: BriefSource, previous: Long, held: String,
+    ): BriefSource? = when {
+        acceptedId(noteId, source.text, previous, held) -> source
+        acceptedId(noteId, rawText.trim(), previous, held) -> BriefSource(rawText.trim())
+        else -> null
     }
 
     /** Retries share an id; a deliberate rebuild after a saved answer starts a new generation. The generation is part of the operation identity. */
@@ -101,12 +144,12 @@ internal object SmartItogi {
         note: NoteStore.Entry,
         asked: Boolean,
     ): Outcome {
-        val text = note.text.trim()
         val smart = GovorunSmart(context)
         if (!FairQueue.healthy(context)) return Outcome(null, "queue_storage")
         val held = FairQueue.entry(context, note.id, FairQueue.ITOGI)?.taskId
         if (held != null) {
-            if (!acceptedId(note.id, text, note.itogi?.madeAtMs ?: 0, held)) return Outcome(null, "result_changed", held)
+            val input = heldSource(note.id, note.text, source(context, note), note.itogi?.madeAtMs ?: 0, held)
+                ?: return Outcome(null, "result_changed", held)
             val answer = try {
                 val collected = JSONObject(smart.collect(held))
                 JSONObject(collected.getString("text"))
@@ -114,7 +157,7 @@ internal object SmartItogi {
                 val refusal = e as? GovorunSmart.Refusal
                 return Outcome(null, refusal?.code ?: GovorunSmart.SERVER_ERROR, held, refusal?.wait, refusal?.words.orEmpty())
             }
-            return save(context, note, answer)
+            return save(context, note, answer, input.roles)
         }
         if (!Smart.enabled()) return Outcome(null, Smart.disabledReason())
         // A Govorun not installed or to be updated is not asked: the note says so, and nothing is tried by itself.
@@ -124,14 +167,15 @@ internal object SmartItogi {
         if (!status.capabilities.containsAll(setOf(GovorunSmart.TEXT_TASKS))) return Outcome(null, status.state.takeUnless { it == GovorunSmart.READY } ?: GovorunSmart.UPDATE)
         // Govorun's bounds first, at once and with no network: a note outside them is not sent at all. A spent day is Govorun's
         // to wait out: it keeps the task and makes the итоги when the day turns.
-        val price =
+        val (input, price) =
             try {
-                smart.taskPrice("note.brief", text, "digest").also { learn(context, it) }
+                quote(context, smart, note)
             } catch (e: IOException) {
                 return Outcome(null, (e as? GovorunSmart.Refusal)?.code ?: GovorunSmart.SERVER_ERROR)
             }
         val reason = price.optString("reason").takeUnless { price.isNull("reason") }.orEmpty()
         if (!price.optBoolean("allowed", true) && (reason == GovorunSmart.TOO_SHORT || reason == GovorunSmart.TOO_LONG)) return Outcome(null, reason)
+        val text = input.text
         val started = System.nanoTime()
         // Recollect an accepted task under its exact id, even if the note already has an older summary.
         val id = taskId(note.id, text, note.itogi?.madeAtMs ?: 0)
@@ -146,12 +190,18 @@ internal object SmartItogi {
             }
         // The journal knows only the size and the time, never the text.
         Log.i(TAG, "event=itogi chars=${text.length} ms=${(System.nanoTime() - started) / 1_000_000}")
-        return save(context, note, answer)
+        return save(context, note, answer, input.roles)
     }
 
-    private fun save(context: Context, note: NoteStore.Entry, answer: JSONObject): Outcome {
+    private fun save(context: Context, note: NoteStore.Entry, answer: JSONObject, roles: String?): Outcome {
         val itogi = NoteItogi.parse(answer)?.copy(madeAtMs = System.currentTimeMillis()) ?: return Outcome(null, "model")
-        if (!NoteItogi.write(NoteStore.root(context), note.id, note.text, itogi)) return Outcome(null, "changed")
-        return Outcome(itogi)
+        val root = NoteStore.root(context)
+        if (!NoteItogi.write(root, note.id, note.text, itogi, roles)) {
+            // A correction while a request was in flight must not trigger a paid retry.
+            return Outcome(null, if (roles != null) "result_changed" else "changed")
+        }
+        if (roles == null) return Outcome(itogi)
+        val marks = runCatching { JSONObject(File(root, "${note.id}/meta.json").readText()).optJSONObject(SpeakerMarks.KEY) }.getOrNull()
+        return Outcome(BriefVoices.display(itogi, roles, marks))
     }
 }

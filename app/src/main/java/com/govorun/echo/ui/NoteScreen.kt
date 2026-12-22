@@ -177,7 +177,16 @@ private fun NoteScreenContent(
     val draftBars = remember(current, peaks) { current?.bars(peaks) }
     // Opened from a search: its words are lit and the top bar steps through them, the player
     // following, until it is closed.
-    val find = rememberFindInNote(note, wordsRead, query, player?.positionMs)
+    val speakers = rememberSpeakerPane(note, actions, active && !recording && current == null && !fairState.shown && !itogiState.shown) {
+        menuOpen = false
+        fairState.shown = false
+        itogiState.shown = false
+    }
+    val dialogue = speakers?.takeIf { it.model != null && !fairState.shown && !itogiState.shown && current == null }
+    // Keep the existing word-loading state until saved turn offsets are ready.
+    // Avoid laying out and searching the full unlabelled transcript for one frame.
+    val transcriptReady = wordsRead && speakers !== SpeakerPane.Loading
+    val find = rememberFindInNote(note, transcriptReady, query, player?.positionMs, speakers?.preview ?: dialogue?.model)
     var finding by rememberSaveable(query) { mutableStateOf(!query.isNullOrBlank()) }
     val shownFind = find?.takeIf { finding && current == null }
     val stepFind = { by: Int ->
@@ -204,6 +213,7 @@ private fun NoteScreenContent(
                 busy,
                 actions,
                 textDraft = textDraft,
+                dialogue = dialogue,
                 goBack = goBack,
                 onFragmentBack = { if (current?.changed == true) leaving = true else leave() },
                 stepFind = stepFind,
@@ -420,9 +430,10 @@ private fun NoteScreenContent(
                                 .fillMaxWidth()
                                 .padding(start = 12.dp, end = 12.dp, top = 8.dp),
                             onTags = { tagging = true },
-                            wordsRead = wordsRead,
+                            wordsRead = transcriptReady,
                             textDraft = textDraft,
                             find = shownFind,
+                            speakers = speakers,
                             fairState = fairState,
                             tabs = tabs,
                         )
@@ -464,6 +475,7 @@ private fun NoteScreenContent(
             actions,
             fairState,
             itogiState,
+            speakers = speakers?.menu, dialogue = dialogue,
             onTags = { tagging = true },
             onFragment =
                 if (canFragment) ({ enter(noteEdges.initial(player?.positionMs)) }) else null,

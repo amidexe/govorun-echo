@@ -22,6 +22,8 @@ internal fun NoteScreenMenu(
     actions: NotesActions,
     fairState: FairState,
     itogiState: ItogiState,
+    speakers: com.product.ui.ProductMenuAction?,
+    dialogue: SpeakerPane?,
     onTags: () -> Unit,
     onFragment: (() -> Unit)?,
     onDismiss: () -> Unit,
@@ -33,9 +35,10 @@ internal fun NoteScreenMenu(
         onTags = onTags,
         onFragment = onFragment,
         onNoteScreen = true,
-        copyAvailable = (displayedNoteMarkdown(note, fairState, itogiState) ?: note.text).isNotBlank(),
+        speakers = speakers,
+        copyAvailable = dialogue != null || (displayedNoteMarkdown(note, fairState, itogiState) ?: note.text).isNotBlank(),
         onCopy = {
-            displayedNoteMarkdown(note, fairState, itogiState)?.let {
+            (dialogue?.render() ?: displayedNoteMarkdown(note, fairState, itogiState))?.let {
                 (context as? android.app.Activity)?.copyText(it)
             } ?: actions.onCopy(listOf(note.id))
         },

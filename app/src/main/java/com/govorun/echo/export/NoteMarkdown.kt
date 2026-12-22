@@ -31,6 +31,7 @@ internal object NoteMarkdown {
         sounds: List<String>,
         id: String = "",
         attachments: List<Pair<Long, String>> = emptyList(),
+        dialogue: com.govorun.echo.speakers.Dialogue? = null,
     ): String {
         val startedAt = meta.optLong("startedAtMs")
         val out = StringBuilder("---\n")
@@ -41,7 +42,7 @@ internal object NoteMarkdown {
         // A typed name or description is the person's own; else what Govorun's «Текст» suggested, as the note's screen shows.
         val typed = meta.optString("mode") == com.govorun.echo.notes.NoteText.MODE
         val fair = if (typed) null else com.govorun.echo.notes.NoteFair.of(meta.optJSONObject("fair"), text)
-        val summary = com.govorun.echo.notes.NoteItogi.of(meta.optJSONObject("itogi"), text)
+        val summary = com.govorun.echo.notes.NoteItogi.of(meta.optJSONObject("itogi"), text, meta.optJSONObject("speakerMarks"))
         val title = meta.optString("title").takeIf { it.isNotBlank() && !meta.optBoolean("titleAuto") } ?: summary?.nazvanie?.takeIf { it.isNotBlank() } ?: fair?.name.orEmpty()
         val description = meta.optString("about").ifBlank { summary?.oChem?.takeIf { it.isNotBlank() } ?: fair?.about.orEmpty() }
         if (title.isNotBlank()) out.append("title: ").append(quoted(title.trim())).append('\n')
@@ -67,10 +68,12 @@ internal object NoteMarkdown {
         else if (summary != null) out.append(if (typed) "\n## Текст\n" else "\n## Расшифровка\n")
         val pieces = piecesOf(meta, text.trim())
         val stamped = pieces.size > 1 || pieces.any { it.later }
-        pieces.forEach { piece ->
+        val spoken = dialogue?.let { DialogueMarkdown.render(it, pieces.map { piece -> piece.text }) }
+        pieces.forEachIndexed { index, piece ->
             out.append('\n')
             if (stamped) out.append("**").append(stamp.format(Instant.ofEpochMilli(piece.atMs))).append(if (piece.later) ", дописано" else "").append("**\n")
-            out.append(piece.text).append('\n')
+            if (stamped && spoken != null) out.append('\n')
+            out.append(spoken?.get(index) ?: piece.text).append('\n')
         }
         if (attachments.isNotEmpty()) {
             out.append("\n## Вложения\n")

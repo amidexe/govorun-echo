@@ -109,6 +109,8 @@ internal class CaptureTranscriptLayout(
     attachments: List<CaptureAttachment>,
     imageLines: Int,
     quoteLines: Int,
+    labelStyle: SpanStyle? = null,
+    badges: Map<DraftText.SpeakerLabel, SpeakerBadge> = emptyMap(),
 ) {
     data class Row(val offset: Int, val visualStart: Int, val newlineCount: Int, val items: List<CaptureAttachment>)
 
@@ -118,12 +120,13 @@ internal class CaptureTranscriptLayout(
 
     init {
         val paragraphStarts = model.paragraphs.map { it.first }.toSet()
+        val labels = if (attachments.isEmpty()) emptyMap() else model.labels.associate { it.word to it.start }
         // Keep sentences readable. The next sentence boundary places the frame beside the
         // surrounding comment; the viewer still seeks to the actual capture position.
         val anchors = if (attachments.isEmpty()) emptyList() else model.words.mapIndexedNotNull { index, word ->
-            val offset = model.rangeOf(index).min
+            val offset = labels[index] ?: model.rangeOf(index).min
             val previous = model.words.getOrNull(index - 1)?.text?.trimEnd('»', '”', '"', ')', ']')
-            if (offset in paragraphStarts || previous?.lastOrNull() in setOf('.', '!', '?', '…')) {
+            if (index in labels || offset in paragraphStarts || previous?.lastOrNull() in setOf('.', '!', '?', '…')) {
                 offset to word.startMs
             } else null
         }
@@ -136,18 +139,30 @@ internal class CaptureTranscriptLayout(
             Row(offset, offset + added + leadingBreak, length, items).also { added += length }
         }
         visualLength = model.text.length + added
-        transformation = rows.takeIf { it.isNotEmpty() }?.let {
+        transformation = if (rows.isEmpty() && (labelStyle == null || model.labels.isEmpty())) null else
             OutputTransformation {
                 rows.asReversed().forEach { row -> insert(row.offset, "\n".repeat(row.newlineCount)) }
+                if (labelStyle != null) for (label in model.labels) {
+                    val start = visualOffset(label.start)
+                    addStyle(badges[label]?.space ?: labelStyle, start, start + label.end - label.start)
+                }
             }
-        }
     }
 
-    fun visualOffset(offset: Int) = offset + rows.takeWhile { it.offset <= offset }.sumOf { it.newlineCount }
+    private fun withRows(offset: Int, inclusive: Boolean): Int {
+        var result = offset
+        for (row in rows) {
+            if (row.offset > offset || (!inclusive && row.offset == offset)) break
+            result += row.newlineCount
+        }
+        return result
+    }
+
+    fun visualOffset(offset: Int) = withRows(offset, true)
 
     fun visualRange(range: TextRange): TextRange = TextRange(
         visualOffset(range.min),
-        range.max + rows.takeWhile { it.offset < range.max }.sumOf { it.newlineCount },
+        withRows(range.max, false),
     )
 
     fun textOffset(visual: Int): Int {

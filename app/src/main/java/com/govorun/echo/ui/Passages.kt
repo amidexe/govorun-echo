@@ -4,7 +4,7 @@ import androidx.compose.runtime.Immutable
 import com.govorun.echo.notes.NoteStore
 import com.govorun.echo.notes.SearchWords
 import com.govorun.echo.notes.WordForms
-import com.govorun.echo.notes.paragraphsOf
+import com.govorun.echo.notes.forEachParagraphWord
 import com.govorun.echo.notes.wordRanges
 
 /**
@@ -172,12 +172,10 @@ internal class NoteWords private constructor(
             }
             // As the note screen builds its text (DraftText.of): the timed words, in paragraphs at the pauses.
             val times = mutableListOf<Long>()
-            paragraphsOf(note.phrases.filter { it.words.isNotEmpty() }).forEach { paragraph ->
-                paragraph.flatMap { it.words }.forEachIndexed { i, word ->
-                    opens += i == 0
-                    texts += word.text
-                    times += word.startMs
-                }
+            forEachParagraphWord(note.phrases) { word, first ->
+                opens += first
+                texts += word.text
+                times += word.startMs
             }
             return NoteWords(texts, times, opens.toBooleanArray())
         }

@@ -77,6 +77,10 @@ internal object AppUpdates {
     /** Opens the system installer; if the system has not yet allowed installs from this app, opens that switch first. */
     fun install(context: Context) {
         val apk = file ?: return
+        installVerified(context, apk)
+    }
+
+    internal fun installVerified(context: Context, apk: File) {
         if (!context.packageManager.canRequestPackageInstalls()) {
             context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             return
@@ -98,31 +102,36 @@ internal object AppUpdates {
         }
     }
 
-    private fun download(wanted: UpdateOffer, target: File) = NetworkPolicy.request(wanted.apkUrl) { connection ->
-        connection.connectTimeout = 10_000
-        connection.readTimeout = 20_000
-        connection.useCaches = false
-        run {
-            check(connection.responseCode == 200) { "http" }
-            val total = connection.contentLengthLong.coerceAtLeast(1L)
-            var done = 0L
-            connection.inputStream.use { input ->
-                target.outputStream().use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        NetworkPolicy.requireAllowed()
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        output.write(buffer, 0, n)
-                        done += n
-                        progress = (done.toFloat() / total).coerceIn(0f, 1f)
+    private fun download(wanted: UpdateOffer, target: File) =
+        fetchApk(wanted.apkUrl, target, Long.MAX_VALUE) { progress = it }
+
+    internal fun fetchApk(url: String, target: File, maxBytes: Long, report: (Float) -> Unit) =
+        NetworkPolicy.request(url) { connection ->
+            connection.connectTimeout = 10_000
+            connection.readTimeout = 20_000
+            connection.useCaches = false
+            run {
+                check(connection.responseCode == 200) { "http" }
+                val total = connection.contentLengthLong.coerceAtLeast(1L)
+                var done = 0L
+                connection.inputStream.use { input ->
+                    target.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            NetworkPolicy.requireAllowed()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            check(done <= maxBytes - n)
+                            output.write(buffer, 0, n)
+                            done += n
+                            report((done.toFloat() / total).coerceIn(0f, 1f))
+                        }
                     }
                 }
             }
         }
-    }
 
-    private fun sha256(f: File): String {
+    internal fun sha256(f: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         f.inputStream().use { input ->
             val buffer = ByteArray(64 * 1024)
@@ -135,11 +144,11 @@ internal object AppUpdates {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun sameSigner(context: Context, apk: File): Boolean {
+    internal fun sameSigner(context: Context, apk: File): Boolean {
         val flags = PackageManager.GET_SIGNING_CERTIFICATES
         val archive = context.packageManager.getPackageArchiveInfo(apk.path, flags)?.signingInfo ?: return false
         val installed = context.packageManager.getPackageInfo(context.packageName, flags).signingInfo ?: return false
-        return archive.apkContentsSigners.map { it.toByteArray().contentHashCode() }.toSet() ==
-            installed.apkContentsSigners.map { it.toByteArray().contentHashCode() }.toSet()
+        val expected = installed.apkContentsSigners.toSet()
+        return expected.isNotEmpty() && archive.apkContentsSigners.toSet() == expected
     }
 }

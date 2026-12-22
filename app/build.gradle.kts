@@ -7,13 +7,20 @@ plugins {
 android {
     namespace = "com.govorun.echo"
     compileSdk = 36
+    ndkVersion = "28.2.13676358"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/speakerExperiment/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
 
     defaultConfig {
         applicationId = "com.govorun.echo"
         minSdk = 31
         targetSdk = 35
-        versionCode = 332
-        versionName = "0.1.331"
+        versionCode = 347
+        versionName = "0.1.346"
         // Public identifier for the Android OAuth client. The device obtains its own token.
         manifestPlaceholders["YANDEX_CLIENT_ID"] = "b40b6b8a28a844cc8aca1298aca70e05"
         buildConfigField("String", "UPDATE_FEED", "\"\"")
@@ -31,6 +38,10 @@ android {
         manifestPlaceholders["launcherLabel"] = "@string/launcher_name"
         // Govorun's signature permission that alone may open the volume-key entry (VolumeKeyEntry).
         manifestPlaceholders["govorunPackage"] = "com.govorun.lite"
+        externalNativeBuild.cmake {
+            arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
+            targets += "echo_voice"
+        }
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -70,6 +81,11 @@ android {
         }
     }
 
+
+    sourceSets.getByName("main").apply {
+        java.srcDirs("src/main/speakerExperiment/kotlin", "src/main/speakerExperiment/native")
+        res.srcDir("src/main/speakerExperiment/res")
+    }
 
     buildFeatures {
         buildConfig = true

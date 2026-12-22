@@ -74,6 +74,7 @@ data class NoteItogi(
         fun of(
             json: JSONObject?,
             noteText: String,
+            marks: JSONObject? = null,
         ): NoteItogi? {
             if (json == null) return null
             val madeFor = json.optInt("len", -1)
@@ -81,7 +82,10 @@ data class NoteItogi(
             val fresh =
                 json.optInt("of") == NoteCard.stampOf(noteText) ||
                     (madeFor >= 0 && kotlin.math.abs(now - madeFor) <= maxOf(NoteCard.SMALL_CHANGE, (madeFor * NoteCard.SMALL_SHARE).toInt()))
-            return parse(json)?.copy(fresh = fresh, madeAtMs = json.optLong("at"))
+            val summary = parse(json)?.copy(fresh = fresh, madeAtMs = json.optLong("at")) ?: return null
+            val roles = json.optString(BriefVoices.KEY).takeIf { it.isNotBlank() } ?: return summary
+            if (json.optInt("of") != NoteCard.stampOf(noteText)) return summary.copy(fresh = false)
+            return BriefVoices.display(summary, roles, marks)
         }
 
         /** Keeps [itogi] in note [id] under [root], made for its [noteText]; nothing when the note is gone or its text changed meanwhile. */
@@ -90,27 +94,30 @@ data class NoteItogi(
             id: String,
             noteText: String,
             itogi: NoteItogi,
-        ): Boolean {
+            roles: String? = null,
+        ): Boolean = synchronized(NoteStore) {
             val dir = File(root, id)
             if (!File(dir, "meta.json").exists()) return false
             if (runCatching { File(dir, "text.txt").readText() }.getOrNull()?.let { NoteCard.stampOf(it) } != NoteCard.stampOf(noteText)) return false
-            NoteStore.updateMeta(dir) {
-                put(
-                    "itogi",
-                    JSONObject()
-                        .put("nazvanie", itogi.nazvanie)
-                        .put("o_chem", itogi.oChem)
-                        .put("glavnoe", JSONArray(itogi.glavnoe))
-                        .put("dela", JSONArray(itogi.dela.map { JSONObject().put("chto", it.chto).put("podrobno", it.podrobno).put("kto", it.kto).put("srok", it.srok) }))
-                        .put("resheniya", JSONArray(itogi.resheniya))
-                        .put("voprosy", JSONArray(itogi.voprosy))
-                        .put("body", itogi.body)
-                        .put("at", itogi.madeAtMs)
-                        .put("of", NoteCard.stampOf(noteText))
-                        .put("len", noteText.trim().length),
-                )
-            }
-            return true
+            val meta = runCatching { JSONObject(File(dir, "meta.json").readText()) }.getOrNull() ?: return false
+            if (roles != null && roles != BriefVoices.stamp(meta.optJSONObject("speakerMarks"))) return false
+            meta.put(
+                "itogi",
+                JSONObject()
+                    .put("nazvanie", itogi.nazvanie)
+                    .put("o_chem", itogi.oChem)
+                    .put("glavnoe", JSONArray(itogi.glavnoe))
+                    .put("dela", JSONArray(itogi.dela.map { JSONObject().put("chto", it.chto).put("podrobno", it.podrobno).put("kto", it.kto).put("srok", it.srok) }))
+                    .put("resheniya", JSONArray(itogi.resheniya))
+                    .put("voprosy", JSONArray(itogi.voprosy))
+                    .put("body", itogi.body)
+                    .put("at", itogi.madeAtMs)
+                    .put("of", NoteCard.stampOf(noteText))
+                    .put("len", noteText.trim().length)
+                    .apply { if (roles != null) put(BriefVoices.KEY, roles) },
+            )
+            NoteStore.writeMeta(dir, meta)
+            true
         }
     }
 }

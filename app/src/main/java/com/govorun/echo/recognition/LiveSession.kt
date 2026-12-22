@@ -42,9 +42,11 @@ internal class LiveTranscript {
         var previousEnd = 0L
         val phrases = segments.map { (sequence, segment) ->
             val exact = timed[sequence]
-            val phrase = if (exact == null) {
-                estimatePhrase(segment.arrivalMs, segment.text, previousEnd, LIVE_LATENCY_MS, 70L)
-            } else NoteStore.Phrase(exact.startMs, exact.endMs, segment.text)
+            val phrase = when {
+                exact == null -> estimatePhrase(segment.arrivalMs, segment.text, previousEnd, LIVE_LATENCY_MS, 70L)
+                exact.text == segment.text -> exact
+                else -> NoteStore.Phrase(exact.startMs, exact.endMs, segment.text)
+            }
             previousEnd = maxOf(previousEnd, phrase.endMs)
             phrase
         }

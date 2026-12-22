@@ -79,7 +79,8 @@ internal fun rememberFindInNote(
     wordsRead: Boolean,
     query: String?,
     atMs: Long?,
+    transcript: DraftText? = null,
 ): FindInNote? =
-    remember(note.id, note.phrases, note.text, wordsRead, query) {
-        if (query.isNullOrBlank() || !wordsRead) null else FindInNote.of(note, noteText(note), query, atMs)
+    remember(note.id, note.phrases, note.text, wordsRead, query, transcript) {
+        if (query.isNullOrBlank() || !wordsRead) null else FindInNote.of(note, transcript ?: noteText(note), query, atMs)
     }

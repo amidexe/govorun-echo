@@ -49,6 +49,7 @@ internal fun NoteTopBar(
     busy: Boolean,
     actions: NotesActions,
     textDraft: Boolean,
+    dialogue: SpeakerPane?,
     goBack: () -> Unit,
     onFragmentBack: () -> Unit,
     stepFind: (Int) -> Unit,
@@ -154,10 +155,10 @@ internal fun NoteTopBar(
                     }
                 }
             } else {
-                if ((displayedNoteMarkdown(note, fairState, itogiState) ?: note.text).isNotBlank()) {
+                if (dialogue != null || (displayedNoteMarkdown(note, fairState, itogiState) ?: note.text).isNotBlank()) {
                     IconButton(
                         onClick = {
-                            displayedNoteMarkdown(note, fairState, itogiState)?.let {
+                            (dialogue?.render() ?: displayedNoteMarkdown(note, fairState, itogiState))?.let {
                                 (context as? android.app.Activity)?.shareText(it)
                             } ?: actions.onShare(listOf(note.id))
                         }

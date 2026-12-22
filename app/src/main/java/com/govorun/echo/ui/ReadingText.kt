@@ -44,10 +44,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -84,21 +88,42 @@ internal fun ReadingText(
     /** Whether the text keeps the spoken word in view; false once the person scrolled away to read ahead (TextCard). */
     follow: Boolean = true,
     attachments: List<CaptureAttachment> = emptyList(),
+    speakers: SpeakerPane? = null,
     /** A word or a minute was tapped to play: the text follows the sound again. */
     onFollow: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val timed = note.phrases.isNotEmpty() && note.audio.isNotEmpty()
-    val model = remember(note.phrases, note.text, timed) { noteText(note) }
+    val model = speakers?.preview ?: speakers?.model ?: remember(note.phrases, note.text, timed) { noteText(note) }
     val quoteHeight = captureQuoteHeight()
     val (imageLines, quoteLines) = with(LocalDensity.current) {
         val line = style.lineHeight.toPx()
         kotlin.math.ceil(captureRowHeight.toPx() / line).toInt().coerceAtLeast(1) to
             kotlin.math.ceil(quoteHeight.toPx() / line).toInt().coerceAtLeast(1)
     }
-    val media = remember(model, attachments, imageLines, quoteLines) {
-        CaptureTranscriptLayout(model, attachments, imageLines, quoteLines)
+    val labelStyle = if (model.labels.isEmpty()) null else SpanStyle(
+        // Use the same ink as the words. Geist needs the matching variable
+        // font family as well as a nominal weight to actually draw semibold.
+        fontFamily = MaterialTheme.typography.titleSmall.fontFamily,
+        fontWeight = MaterialTheme.typography.titleSmall.fontWeight,
+    )
+    val badges = if (labelStyle == null) emptyMap() else rememberSpeakerBadges(model, style)
+    val media = remember(model, attachments, imageLines, quoteLines, labelStyle, badges) {
+        CaptureTranscriptLayout(model, attachments, imageLines, quoteLines, labelStyle, badges)
     }
+    val dialogue = model.labels.isNotEmpty()
+    val timeStyle = MaterialTheme.typography.labelMedium
+    val density = LocalDensity.current
+    val lastTime = model.timeMarks.lastOrNull()?.second ?: 0L
+    val timeWidth = if (dialogue && (lastTime >= 3_600_000L || density.fontScale > 1f)) {
+        val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+        remember(measurer, timeStyle, lastTime, density) {
+            val sample = formatDuration(lastTime).map { if (it.isDigit()) '8' else it }.joinToString("")
+            val pixels = measurer.measure(sample, timeStyle, softWrap = false).size.width
+            maxOf(40.dp, with(density) { pixels.toDp() })
+        }
+    } else 40.dp
+    val gutter = if (timed) timeWidth + 12.dp else 0.dp
     // A settled note whose text is the words shown, one after another: the fix lands exactly on them.
     val fixable =
         remember(model, note.text, note.state, note.appending, note.archiving) {
@@ -109,11 +134,12 @@ internal fun ReadingText(
     var layout by remember(model, media) { mutableStateOf<TextLayoutResult?>(null) }
     val position = player?.positionMs?.takeIf { timed }
     val spoken = position?.let { at -> model.words.indexOfLast { it.startMs <= at }.takeIf { it >= 0 } }
-    val active = position?.let { at -> model.paragraphs.indexOfLast { it.second <= at }.takeIf { it >= 0 } }
+    val active = position?.let { at -> model.timeMarks.indexOfLast { it.second <= at }.takeIf { it >= 0 } }
     val notePlayer = remember { NotePlayer.get(context) }
     val focus = LocalFocusManager.current
     val current by rememberUpdatedState(player)
     val act by rememberUpdatedState(actions)
+    val voice by rememberUpdatedState(speakers)
     // The words being fixed, how the player stood when the window opened (to stand so again) and whether they were played in it.
     var fixing by remember(note.id) { mutableStateOf<IntRange?>(null) }
     var before by remember(note.id) { mutableStateOf<NotePlayer.State?>(null) }
@@ -157,14 +183,28 @@ internal fun ReadingText(
     val found = MaterialTheme.colorScheme.tertiaryContainer
     val foundNow = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)
     val fixLabel = stringResource(R.string.fix_title)
+    val assignLabel = stringResource(R.string.speaker_assign)
     val selectAllLabel = stringResource(android.R.string.selectAll)
     val processors = remember { runCatching { context.packageManager.queryIntentActivities(Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain"), 0) }.getOrDefault(emptyList()) }
-    Box(Modifier.fillMaxWidth()) {
+    // A long meeting may have hundreds of timestamps. Compose only the ones
+    // near the viewport. The text itself stays whole for selection and search.
+    val track = speakers?.preview != null || (speakers?.model != null && model.timeMarks.size > 60)
+    var band by remember(note.id, track) { mutableStateOf(0..0) }
+    val view = LocalView.current
+    val viewport = if (!track) Modifier else Modifier.onGloballyPositioned { coordinates ->
+        val height = view.height.coerceAtLeast(1)
+        // Saved dialogues can have a mark on every line. Keep one extra
+        // band above and below the window, without composing three full screens.
+        val step = if (dialogue) (height / 3).coerceAtLeast(1) else height
+        val top = (-coordinates.positionInWindow().y).toInt().coerceAtLeast(0) / step * step
+        band = (top - step).coerceAtLeast(0)..(top + height + 2 * step)
+    }
+    Box(Modifier.fillMaxWidth().then(viewport)) {
         BasicTextField(
             state = state,
             modifier =
                 Modifier
-                    .padding(start = if (timed) 52.dp else 0.dp)
+                    .padding(start = gutter)
                     .fillMaxWidth()
                     .bringIntoViewRequester(requester)
                     .drawBehind {
@@ -176,6 +216,15 @@ internal fun ReadingText(
                             f.finds.forEachIndexed { k, it ->
                                 val range = media.visualRange(it.range)
                                 if (range.max <= length) drawPath(result.getPathForRange(range.min, range.max), if (k == f.current) foundNow else found)
+                            }
+                        }
+                        if (badges.isNotEmpty()) {
+                            for (i in firstVisibleMark(result, media, model, if (track) band.first else 0) until model.labels.size) {
+                                val label = model.labels[i]
+                                val line = result.getLineForOffset(media.visualOffset(label.start))
+                                val top = result.getLineTop(line)
+                                if (track && top > band.last) break
+                                badges[label]?.draw(this, result.getLineLeft(line), (top + result.getLineBottom(line)) / 2)
                             }
                         }
                     }.pointerInput(model, timed, media) {
@@ -191,16 +240,35 @@ internal fun ReadingText(
                             if (!timed) return@awaitEachGesture
                             val line = result.getLineForVerticalPosition(up.position.y)
                             if (up.position.x < result.getLineLeft(line) || up.position.x > result.getLineRight(line)) return@awaitEachGesture
-                            val word = model.wordAround(media.textOffset(result.getOffsetForPosition(up.position))) ?: return@awaitEachGesture
+                            val offset = media.textOffset(result.getOffsetForPosition(up.position))
+                            val label = model.labelAt(offset)
+                            if (label != null && voice?.preview == null) {
+                                voice?.rename?.invoke(label.word)
+                                return@awaitEachGesture
+                            }
+                            val hit = model.wordAround(offset) ?: return@awaitEachGesture
+                            // A printed dash can share its end with the first spoken word.
+                            val word = if (dialogue && model.words[hit].text == "—" &&
+                                hit < model.words.lastIndex && model.rangeOf(hit + 1).start == offset) hit + 1 else hit
                             onFollow()
                             act.onPlayFrom(note.id, model.words[word].startMs)
                         }
-                    }.filterTextContextMenuComponents { it.key != TextContextMenuKeys.SelectAllKey && it.key !is ProcessTextKey }
+                    }.filterTextContextMenuComponents {
+                        it.key != TextContextMenuKeys.SelectAllKey && it.key !is ProcessTextKey
+                    }
                     .appendTextContextMenuComponents {
                         // Android's menu is copy, select all, then the apps that work on a selected text (read aloud, translate):
                         // «Исправить» goes right after copy, in the first row, and the rest follow it.
                         val selection = state.selection
                         val chosen = model.wordsIn(selection)
+                        val pane = speakers?.takeIf { it.preview == null }
+                        if (pane != null && chosen != null && model.inOneTurn(chosen)) {
+                            item(key = AssignSpeaker, label = assignLabel) {
+                                close()
+                                focus.clearFocus()
+                                pane.edit(chosen.first)
+                            }
+                        }
                         if (fixable && chosen != null) {
                             item(key = FixWords, label = fixLabel) {
                                 close()
@@ -208,7 +276,7 @@ internal fun ReadingText(
                                 startFix(chosen)
                             }
                         }
-                        if (selection.length < state.text.length) item(key = SelectAll, label = selectAllLabel) { state.edit { this.selection = TextRange(0, length) } }
+                        if (state.selection.length < state.text.length) item(key = SelectAll, label = selectAllLabel) { state.edit { this.selection = TextRange(0, length) } }
                         if (!selection.collapsed) {
                             processors.forEach { app ->
                                 item(key = app.activityInfo.name, label = app.loadLabel(context.packageManager).toString()) {
@@ -217,7 +285,7 @@ internal fun ReadingText(
                                         Intent(Intent.ACTION_PROCESS_TEXT)
                                             .setType("text/plain")
                                             .setClassName(app.activityInfo.packageName, app.activityInfo.name)
-                                            .putExtra(Intent.EXTRA_PROCESS_TEXT, state.text.substring(selection.min, selection.max))
+                                            .putExtra(Intent.EXTRA_PROCESS_TEXT, model.text.substring(selection.min, selection.max))
                                             .putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
                                     runCatching { context.startActivity(send) }
                                 }
@@ -232,18 +300,28 @@ internal fun ReadingText(
         )
         val result = layout
         if (timed && result != null) {
-            // Each paragraph's time beside its first line; a tap on it plays from there.
-            model.paragraphs.forEachIndexed { index, (offset, ms) ->
+            val pending = speakers?.pending
+            if (pending != null && pending.afterWord in model.words.indices) {
+                val offset = media.visualOffset(model.rangeOf(pending.afterWord).min)
+                val y = result.getLineTop(result.getLineForOffset(offset))
+                if (y <= band.last) LaunchedEffect(pending) { pending.apply() }
+            }
+            // Skip offscreen turns before asking Compose for their line positions.
+            val marks = model.timeMarks
+            val first = firstVisibleMark(result, media, model, if (track) band.first else 0)
+            for (index in first until marks.size) {
+                val (offset, ms) = marks[index]
                 val y = result.getLineTop(result.getLineForOffset(media.visualOffset(offset))).toInt()
+                if (track && y > band.last) break
                 Text(
                     formatDuration(ms),
                     modifier =
                         Modifier
                             .offset { IntOffset(0, y) }
-                            .width(40.dp)
+                            .width(timeWidth)
                             .padding(top = 3.dp)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onFollow(); actions.onPlayFrom(note.id, ms) },
-                    style = MaterialTheme.typography.labelMedium,
+                    style = timeStyle,
                     color = if (index == active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -251,7 +329,7 @@ internal fun ReadingText(
                 val y = result.getLineTop(result.getLineForOffset(row.visualStart)).toInt()
                 CaptureAttachmentBlocks(
                     row.items, note, actions.onPlayFrom,
-                    Modifier.offset { IntOffset(0, y) }.padding(start = 52.dp),
+                    Modifier.offset { IntOffset(0, y) }.padding(start = gutter),
                 )
             }
         }
@@ -289,6 +367,15 @@ internal fun ReadingText(
     }
 }
 
+private fun firstVisibleMark(result: TextLayoutResult, media: CaptureTranscriptLayout, model: DraftText, top: Int): Int {
+    if (top == 0) return 0
+    val line = result.getLineForVerticalPosition(top.toFloat())
+    val start = media.textOffset(result.getLineStart(line))
+    val index = model.timeMarks.binarySearchBy(start) { it.first }
+    return if (index >= 0) index else -index - 1
+}
+
+private object AssignSpeaker
 private object FixWords
 
 private object SelectAll
